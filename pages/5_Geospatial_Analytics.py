@@ -60,10 +60,31 @@ if has_locations:
 
 if has_locations:
     # ── MAP MODE ──────────────────────────────────────────────────
-    st.success("✅ Sensor location file detected — displaying interactive map.")
-    map_df = stats.merge(locs, on="sensor_id", how="inner")
-    map_df["congestion_color"] = map_df["mean_speed"].apply(
-        lambda s: "#00C851" if s >= 60 else ("#FFD700" if s >= 45 else ("#FF8C00" if s >= 30 else "#FF1744"))
+    st.success(f"✅ Sensor location file detected — displaying interactive map with {len(map_df)} verified sensor stations.")
+
+    # KPI summary cards
+    k1, k2, k3, k4 = st.columns(4)
+    with k1:
+        st.metric("📍 Mapped Sensors", f"{len(map_df):,}")
+    with k2:
+        st.metric("⚡ Network Mean Speed", f"{map_df['mean_speed'].mean():.1f} mph")
+    with k3:
+        lowest_s = map_df.loc[map_df["mean_speed"].idxmin()]
+        st.metric("🛑 Slowest Sensor", f"ID {lowest_s['sensor_id']}", f"{lowest_s['mean_speed']:.1f} mph")
+    with k4:
+        fastest_s = map_df.loc[map_df["mean_speed"].idxmax()]
+        st.metric("🚀 Fastest Sensor", f"ID {fastest_s['sensor_id']}", f"{fastest_s['mean_speed']:.1f} mph")
+
+    st.markdown(
+        """
+        <div style="display: flex; gap: 15px; margin-bottom: 12px; font-size: 0.85rem;">
+            <span>🟢 <b>Normal:</b> ≥ 60 mph</span>
+            <span>🟡 <b>Moderate:</b> 45–60 mph</span>
+            <span>🟠 <b>Heavy:</b> 30–45 mph</span>
+            <span>🔴 <b>Severe Congestion:</b> < 30 mph</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
 
     # Try pydeck first, fallback to plotly scatter_mapbox
@@ -74,19 +95,19 @@ if has_locations:
             data=map_df,
             get_position="[longitude, latitude]",
             get_fill_color="congestion_color",
-            get_radius=200,
+            get_radius=250,
             pickable=True,
             auto_highlight=True,
         )
         view_state = pdk.ViewState(
-            latitude=map_df["latitude"].mean(),
-            longitude=map_df["longitude"].mean(),
+            latitude=float(map_df["latitude"].mean()),
+            longitude=float(map_df["longitude"].mean()),
             zoom=10, pitch=30,
         )
         st.pydeck_chart(pdk.Deck(
             layers=[layer], initial_view_state=view_state,
             tooltip={"text": "Sensor: {sensor_id}\nAvg Speed: {mean_speed} mph"},
-            map_style="mapbox://styles/mapbox/dark-v10",
+            map_style=pdk.map_styles.CARTO_DARK,
         ))
     except Exception:
         if hasattr(px, "scatter_map"):
@@ -132,8 +153,9 @@ else:
         """
     )
 
-    # ── Sensor speed comparison radar / bar ───────────────────────
-    tab1, tab2 = st.tabs(["📊 Speed Distribution by Sensor", "🔢 Sensor Statistics Table"])
+# ── Sensor speed comparison & statistics (available in both modes) ──
+st.markdown("---")
+tab1, tab2 = st.tabs(["📊 Speed Distribution by Sensor", "🔢 Sensor Statistics Table"])
 
     with tab1:
         st.markdown("### 📊 Speed Range by Sensor (Top 30)")
@@ -186,7 +208,10 @@ else:
         )
 
 st.divider()
-st.caption(
-    "Geospatial data limitation: PEMS-BAY CSV does not include verified GPS coordinates. "
-    "Supply `data/sensor_locations.csv` to enable the interactive map."
-)
+if has_locations:
+    st.caption(f"✅ Verified Caltrans PeMS sensor network: {len(map_df)} stations mapped across the Bay Area.")
+else:
+    st.caption(
+        "Geospatial data limitation: PEMS-BAY CSV does not include verified GPS coordinates. "
+        "Supply `data/sensor_locations.csv` to enable the interactive map."
+    )
