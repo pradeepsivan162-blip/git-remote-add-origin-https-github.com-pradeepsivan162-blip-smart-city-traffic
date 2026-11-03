@@ -92,55 +92,65 @@ if has_locations:
         unsafe_allow_html=True,
     )
 
-    # Try pydeck first, fallback to plotly scatter_mapbox
+    # Interactive Map with Plotly MapLibre (reliable, fast, no external DeckGL chunk issues)
     try:
-        import pydeck as pdk
-        layer = pdk.Layer(
-            "ScatterplotLayer",
-            data=map_df,
-            get_position="[longitude, latitude]",
-            get_fill_color="congestion_color",
-            get_radius=250,
-            pickable=True,
-            auto_highlight=True,
+        fig_map = px.scatter_map(
+            map_df,
+            lat="latitude",
+            lon="longitude",
+            color="mean_speed",
+            color_continuous_scale=["#FF1744", "#FF8C00", "#FFD700", "#00C851"],
+            range_color=[25, 70],
+            labels={"mean_speed": "Avg Speed (mph)"},
+            hover_data={
+                "sensor_id": True,
+                "mean_speed": ":.1f",
+                "min_speed": ":.1f",
+                "max_speed": ":.1f",
+                "latitude": False,
+                "longitude": False,
+            },
+            zoom=9.5,
+            center={"lat": float(map_df["latitude"].mean()), "lon": float(map_df["longitude"].mean())},
+            template="plotly_dark",
         )
-        view_state = pdk.ViewState(
-            latitude=float(map_df["latitude"].mean()),
-            longitude=float(map_df["longitude"].mean()),
-            zoom=10, pitch=30,
+        fig_map.update_layout(
+            height=620,
+            margin=dict(l=0, r=0, t=10, b=10),
+            map_style="carto-darkmatter",
+            paper_bgcolor="#0D1B2A",
         )
-        st.pydeck_chart(pdk.Deck(
-            layers=[layer], initial_view_state=view_state,
-            tooltip={"text": "Sensor: {sensor_id}\nAvg Speed: {mean_speed} mph"},
-            map_style=pdk.map_styles.CARTO_DARK,
-        ))
+        st.plotly_chart(fig_map, use_container_width=True)
     except Exception:
-        if hasattr(px, "scatter_map"):
-            fig_map = px.scatter_map(
-                map_df,
-                lat="latitude", lon="longitude",
-                color="mean_speed",
-                color_continuous_scale=["#FF1744", "#FF8C00", "#FFD700", "#00C851"],
-                size_max=15, zoom=9,
-                hover_data=["sensor_id", "mean_speed", "min_speed", "max_speed"],
-                template="plotly_dark",
-            )
-            fig_map.update_layout(height=600, margin=dict(l=0, r=0, t=0, b=0), map_style="carto-darkmatter")
-            st.plotly_chart(fig_map, use_container_width=True)
-        elif hasattr(px, "scatter_mapbox"):
+        try:
             fig_map = px.scatter_mapbox(
                 map_df,
-                lat="latitude", lon="longitude",
+                lat="latitude",
+                lon="longitude",
                 color="mean_speed",
                 color_continuous_scale=["#FF1744", "#FF8C00", "#FFD700", "#00C851"],
-                size_max=15, zoom=9,
-                hover_data=["sensor_id", "mean_speed", "min_speed", "max_speed"],
-                mapbox_style="carto-darkmatter",
+                range_color=[25, 70],
+                labels={"mean_speed": "Avg Speed (mph)"},
+                hover_data={
+                    "sensor_id": True,
+                    "mean_speed": ":.1f",
+                    "min_speed": ":.1f",
+                    "max_speed": ":.1f",
+                    "latitude": False,
+                    "longitude": False,
+                },
+                zoom=9.5,
+                center={"lat": float(map_df["latitude"].mean()), "lon": float(map_df["longitude"].mean())},
                 template="plotly_dark",
             )
-            fig_map.update_layout(height=600, margin=dict(l=0, r=0, t=0, b=0))
+            fig_map.update_layout(
+                height=620,
+                margin=dict(l=0, r=0, t=10, b=10),
+                mapbox_style="carto-darkmatter",
+                paper_bgcolor="#0D1B2A",
+            )
             st.plotly_chart(fig_map, use_container_width=True)
-        else:
+        except Exception:
             st.map(map_df.rename(columns={"latitude": "lat", "longitude": "lon"}))
 else:
     # ── NO-MAP MODE ──────────────────────────────────────────────
