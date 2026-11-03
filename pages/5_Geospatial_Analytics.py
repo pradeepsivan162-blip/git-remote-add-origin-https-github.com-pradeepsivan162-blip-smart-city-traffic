@@ -60,6 +60,11 @@ if has_locations:
 
 if has_locations:
     # ── MAP MODE ──────────────────────────────────────────────────
+    map_df = stats.merge(locs, on="sensor_id", how="inner")
+    map_df["congestion_color"] = map_df["mean_speed"].apply(
+        lambda s: [0, 200, 81, 200] if s >= 60 else ([255, 215, 0, 200] if s >= 45 else ([255, 140, 0, 200] if s >= 30 else [255, 23, 68, 200]))
+    )
+
     st.success(f"✅ Sensor location file detected — displaying interactive map with {len(map_df)} verified sensor stations.")
 
     # KPI summary cards
