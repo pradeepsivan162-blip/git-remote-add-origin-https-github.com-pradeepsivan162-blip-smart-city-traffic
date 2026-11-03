@@ -157,55 +157,55 @@ else:
 st.markdown("---")
 tab1, tab2 = st.tabs(["📊 Speed Distribution by Sensor", "🔢 Sensor Statistics Table"])
 
-    with tab1:
-        st.markdown("### 📊 Speed Range by Sensor (Top 30)")
-        top30 = stats.nlargest(30, "count").sort_values("mean_speed")
-        fig_range = go.Figure()
-        fig_range.add_trace(go.Bar(
-            name="Min Speed",
-            x=top30["sensor_id"].astype(str),
-            y=top30["min_speed"],
-            marker_color="#FF1744", opacity=0.7,
-        ))
-        fig_range.add_trace(go.Bar(
-            name="Avg Speed",
-            x=top30["sensor_id"].astype(str),
-            y=top30["mean_speed"],
-            marker_color="#00D4FF",
-        ))
-        fig_range.add_trace(go.Bar(
-            name="Max Speed",
-            x=top30["sensor_id"].astype(str),
-            y=top30["max_speed"],
-            marker_color="#00C851", opacity=0.7,
-        ))
-        fig_range.update_layout(
-            barmode="overlay",
-            height=500,
-            template="plotly_dark",
-            paper_bgcolor="#0D1B2A", plot_bgcolor="#0F2337",
-            xaxis=dict(tickangle=-45, title="Sensor ID", gridcolor="#1E3A5F"),
-            yaxis=dict(title="Speed (mph)", gridcolor="#1E3A5F"),
-            legend=dict(bgcolor="#0F2337"),
-            margin=dict(l=0, r=0, t=30, b=0),
-        )
-        st.plotly_chart(fig_range, use_container_width=True)
+with tab1:
+    st.markdown("### 📊 Speed Range by Sensor (Top 30)")
+    top30 = stats.nlargest(30, "count").sort_values("mean_speed")
+    fig_range = go.Figure()
+    fig_range.add_trace(go.Bar(
+        name="Min Speed",
+        x=top30["sensor_id"].astype(str),
+        y=top30["min_speed"],
+        marker_color="#FF1744", opacity=0.7,
+    ))
+    fig_range.add_trace(go.Bar(
+        name="Avg Speed",
+        x=top30["sensor_id"].astype(str),
+        y=top30["mean_speed"],
+        marker_color="#00D4FF",
+    ))
+    fig_range.add_trace(go.Bar(
+        name="Max Speed",
+        x=top30["sensor_id"].astype(str),
+        y=top30["max_speed"],
+        marker_color="#00C851", opacity=0.7,
+    ))
+    fig_range.update_layout(
+        barmode="overlay",
+        height=500,
+        template="plotly_dark",
+        paper_bgcolor="#0D1B2A", plot_bgcolor="#0F2337",
+        xaxis=dict(tickangle=-45, title="Sensor ID", gridcolor="#1E3A5F"),
+        yaxis=dict(title="Speed (mph)", gridcolor="#1E3A5F"),
+        legend=dict(bgcolor="#0F2337"),
+        margin=dict(l=0, r=0, t=30, b=0),
+    )
+    st.plotly_chart(fig_range, use_container_width=True)
 
-    with tab2:
-        st.markdown("### 🔢 All Sensor Statistics")
-        n_top = st.slider("Show top N sensors by observation count", 10, 325, 50)
-        display = stats.nlargest(n_top, "count").rename(columns={
-            "sensor_id": "Sensor", "mean_speed": "Avg Speed",
-            "min_speed": "Min", "max_speed": "Max",
-            "std_speed": "Std Dev", "count": "Observations",
-        })
-        st.dataframe(display.set_index("Sensor"), use_container_width=True)
-        st.download_button(
-            "📥 Download Sensor Stats CSV",
-            stats.to_csv(index=False),
-            "sensor_stats.csv",
-            "text/csv",
-        )
+with tab2:
+    st.markdown("### 🔢 All Sensor Statistics")
+    n_top = st.slider("Show top N sensors by observation count", 10, 325, 50)
+    display = stats.nlargest(n_top, "count").rename(columns={
+        "sensor_id": "Sensor", "mean_speed": "Avg Speed",
+        "min_speed": "Min", "max_speed": "Max",
+        "std_speed": "Std Dev", "count": "Observations",
+    })
+    st.dataframe(display.set_index("Sensor"), use_container_width=True)
+    st.download_button(
+        "📥 Download Sensor Stats CSV",
+        stats.to_csv(index=False),
+        "sensor_stats.csv",
+        "text/csv",
+    )
 
 st.divider()
 if has_locations:
