@@ -19,6 +19,10 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config.settings import APP_TITLE
 from src.live_stream import get_live_telemetry_snapshot
+from src.gemini_copilot import (
+    get_gemini_api_key, is_gemini_available, query_gemini,
+    generate_traffic_situation_report
+)
 
 # ── Page Configuration ──────────────────────────────────────────────
 st.set_page_config(
@@ -209,7 +213,7 @@ with st.sidebar:
         - 🤖 **Page 3:** AI Prediction (15/30/60m Live)
         - 🚨 **Page 4:** Congestion Analysis
         - 🗺️ **Page 5:** Geospatial Analytics
-        - 💡 **Page 6:** AI Traffic Insights
+        - 🤖 **Page 6:** Gemini AI Traffic Copilot
         - 📊 **Page 7:** Model Evaluation
         """
     )
@@ -664,6 +668,46 @@ def live_command_center():
 
 # Render the active live fragment
 live_command_center()
+
+# ── GEMINI AI ICCC COPILOT COMMAND MODULE ───────────────────────────
+st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
+with st.expander("🤖 Gemini AI Traffic Copilot • Real-Time Command Assistant", expanded=False):
+    g_col1, g_col2 = st.columns([3, 1])
+    with g_col1:
+        gemini_q = st.text_input(
+            "Ask Gemini Copilot",
+            placeholder="e.g. 'How should we reroute traffic around Peelamedu?' or 'Optimize signal timings for Avinashi Rd'",
+            key="home_gemini_input"
+        )
+    with g_col2:
+        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        gen_briefing_btn = st.button("✨ Generate Incident Briefing", use_container_width=True, key="home_briefing_btn")
+
+    if gemini_q:
+        with st.spinner("Gemini AI Copilot analyzing query..."):
+            ans = query_gemini(gemini_q)
+            st.markdown(
+                f"""
+                <div style='background:#0B1E33; border:1px solid #00D4FF; border-radius:8px; padding:1.2rem; margin-top:0.5rem; line-height:1.7;'>
+                    {ans}
+                </div>
+                """,
+                unsafe_allow_html=True
+            )
+    elif gen_briefing_btn:
+        with st.spinner("Generating live situational briefing..."):
+            snap = get_live_telemetry_snapshot()
+            briefing = generate_traffic_situation_report(snap)
+            st.markdown(
+                f"""
+                <div style='background:#0B1E33; border:1px solid #00D4FF; border-radius:8px; padding:1.2rem; margin-top:0.5rem; line-height:1.7;'>
+                    {briefing}
+                </div>
+                """,
+                unsafe_allow_html=True
+            )
+    else:
+        st.caption("💡 Powered by Google Gemini AI. Go to **Page 6: Gemini AI Traffic Copilot** for multi-turn chat, bilingual VMS dispatch generator, and detailed incident analytics.")
 
 st.markdown(
     """

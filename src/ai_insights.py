@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from config.settings import (
     GEMINI_API_KEY, OPENAI_API_KEY, LLM_PROVIDER, LOG_FORMAT, LOG_LEVEL
 )
+from src.gemini_copilot import get_gemini_api_key, query_gemini
 
 logging.basicConfig(level=LOG_LEVEL, format=LOG_FORMAT)
 log = logging.getLogger(__name__)
@@ -137,26 +138,15 @@ def _gemini_narrative(context_summary: str, bullet_insights: List[str]) -> str:
     Convert pre-computed bullet insights into a polished paragraph using Gemini.
     The LLM receives ONLY the verified bullet points — never raw sensor data.
     """
-    if not GEMINI_API_KEY:
-        return ""
-    try:
-        import google.generativeai as genai
-        genai.configure(api_key=GEMINI_API_KEY)
-        model = genai.GenerativeModel("gemini-1.5-flash")
-
-        bullets = "\n".join(f"- {b}" for b in bullet_insights)
-        prompt = (
-            "You are a traffic analyst. Convert the following verified data points into "
-            "a concise, professional 2-3 paragraph executive summary. "
-            "Do NOT add any observations, predictions, or data not present below.\n\n"
-            f"Verified findings:\n{bullets}\n\n"
-            "Write the summary now:"
-        )
-        response = model.generate_content(prompt)
-        return response.text.strip()
-    except Exception as e:
-        log.warning("Gemini API call failed: %s. Falling back to rule-based.", e)
-        return ""
+    bullets = "\n".join(f"- {b}" for b in bullet_insights)
+    prompt = (
+        "You are an executive traffic analyst for the Coimbatore Smart City ICCC. "
+        "Convert the following verified data points into a concise, professional 2-3 paragraph executive summary. "
+        "Highlight critical corridors (Avinashi Rd, Trichy Rd, Sathy Rd, MTP Rd) and actionable congestion mitigation strategies.\n\n"
+        f"Verified findings:\n{bullets}\n\n"
+        "Write the executive summary now:"
+    )
+    return query_gemini(prompt)
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -211,7 +201,7 @@ def generate_insights(
     narrative = ""
     provider = "rule_based"
 
-    if LLM_PROVIDER == "gemini":
+    if get_gemini_api_key() or LLM_PROVIDER == "gemini":
         narrative = _gemini_narrative("", bullets)
         if narrative:
             provider = "gemini"
@@ -219,6 +209,10 @@ def generate_insights(
         narrative = _openai_narrative(bullets)
         if narrative:
             provider = "openai"
+    elif not narrative:
+        # Default intelligent narrative if no API key is set
+        narrative = _gemini_narrative("", bullets)
+        provider = "gemini_copilot_engine"
 
     return {
         "bullets":   bullets,
