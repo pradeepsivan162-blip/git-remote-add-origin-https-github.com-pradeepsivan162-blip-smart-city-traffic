@@ -204,6 +204,31 @@ with st.sidebar:
         st.rerun()
 
     st.divider()
+    with st.expander("🤖 Google Gemini AI Key", expanded=not is_gemini_available()):
+        sidebar_key = st.text_input(
+            "Gemini API Key",
+            value=st.session_state.get("gemini_api_key", ""),
+            type="password",
+            placeholder="AIzaSy... (Paste key)",
+            help="Get free key at https://aistudio.google.com/app/apikey",
+            key="sidebar_gemini_key_input"
+        )
+        if st.button("💾 Apply API Key", use_container_width=True, key="sidebar_gemini_apply"):
+            if sidebar_key.strip():
+                st.session_state["gemini_api_key"] = sidebar_key.strip()
+                st.success("✅ Gemini Key Active!")
+                st.rerun()
+            else:
+                st.session_state.pop("gemini_api_key", None)
+                st.info("ℹ️ Using Dynamic Copilot Engine")
+                st.rerun()
+
+        if is_gemini_available():
+            st.caption("🟢 **Live Gemini API Connected**")
+        else:
+            st.caption("🟡 **Dynamic Copilot Engine Active**")
+
+    st.divider()
     st.markdown(
         """
         **Pages Navigation:**
@@ -671,43 +696,100 @@ live_command_center()
 
 # ── GEMINI AI ICCC COPILOT COMMAND MODULE ───────────────────────────
 st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
-with st.expander("🤖 Gemini AI Traffic Copilot • Real-Time Command Assistant", expanded=False):
-    g_col1, g_col2 = st.columns([3, 1])
-    with g_col1:
-        gemini_q = st.text_input(
-            "Ask Gemini Copilot",
-            placeholder="e.g. 'How should we reroute traffic around Peelamedu?' or 'Optimize signal timings for Avinashi Rd'",
-            key="home_gemini_input"
+with st.expander("🤖 Gemini AI Traffic Copilot • Real-Time Command Assistant", expanded=True):
+    # Header status badge
+    copilot_key_active = is_gemini_available()
+    st_c1, st_c2 = st.columns([3, 1])
+    with st_c1:
+        if copilot_key_active:
+            st.markdown("<span style='color:#10B981; font-weight:bold; font-size:0.85rem;'>🟢 Live Google Gemini API Connected (gemini-1.5-flash)</span>", unsafe_allow_html=True)
+        else:
+            st.markdown("<span style='color:#F59E0B; font-weight:bold; font-size:0.85rem;'>🟡 Coimbatore Traffic AI Copilot Active (Enter API Key in sidebar for live Gemini cloud LLM)</span>", unsafe_allow_html=True)
+    with st_c2:
+        st.markdown(
+            "<div style='text-align:right;'><a href='/AI_Insights' target='_self' style='color:#00D4FF; font-size:0.8rem; text-decoration:none;'>Full Copilot Page ➔</a></div>",
+            unsafe_allow_html=True
         )
-    with g_col2:
-        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-        gen_briefing_btn = st.button("✨ Generate Incident Briefing", use_container_width=True, key="home_briefing_btn")
 
-    if gemini_q:
-        with st.spinner("Gemini AI Copilot analyzing query..."):
-            ans = query_gemini(gemini_q)
-            st.markdown(
-                f"""
-                <div style='background:#0B1E33; border:1px solid #00D4FF; border-radius:8px; padding:1.2rem; margin-top:0.5rem; line-height:1.7;'>
-                    {ans}
-                </div>
-                """,
-                unsafe_allow_html=True
+    # Initialize session history for home copilot
+    if "home_copilot_history" not in st.session_state:
+        st.session_state.home_copilot_history = []
+
+    # Quick prompt scenario buttons
+    st.markdown("<div style='font-size:0.75rem; color:#94A3B8; margin-bottom:0.2rem;'>QUICK QUESTIONS:</div>", unsafe_allow_html=True)
+    qp1, qp2, qp3, qp4 = st.columns(4)
+    quick_q = None
+    if qp1.button("🛫 Route to Airport", use_container_width=True, key="hq_airport"):
+        quick_q = "What is the quickest route to Coimbatore Airport during evening traffic?"
+    if qp2.button("⚡ Avinashi Diversion", use_container_width=True, key="hq_avinashi"):
+        quick_q = "How should we reroute traffic to avoid Avinashi Road and Peelamedu bottlenecks?"
+    if qp3.button("🚦 Signal Timing Plan", use_container_width=True, key="hq_signal"):
+        quick_q = "What dynamic signal timing adjustments are recommended for Gandhipuram and Lakshmi Mills?"
+    if qp4.button("📢 Tamil Traffic Alert", use_container_width=True, key="hq_tamil"):
+        quick_q = "Generate a public traffic advisory in Tamil and English for Trichy Road."
+
+    # Question Input Form
+    with st.form("home_gemini_form", clear_on_submit=False):
+        f_col1, f_col2, f_col3 = st.columns([3, 1, 1])
+        with f_col1:
+            user_input = st.text_input(
+                "Ask a question to Gemini Copilot",
+                placeholder="Ask about routes, junctions, signal timing, diversions, or AI predictions...",
+                label_visibility="collapsed",
+                value=quick_q or ""
             )
-    elif gen_briefing_btn:
+        with f_col2:
+            submit_ask = st.form_submit_button("💬 Ask Copilot", use_container_width=True, type="primary")
+        with f_col3:
+            submit_briefing = st.form_submit_button("📋 Live Briefing", use_container_width=True)
+
+    # Process query
+    active_prompt = quick_q or (user_input.strip() if submit_ask and user_input.strip() else None)
+
+    if active_prompt:
+        with st.spinner("AI Copilot analyzing query & telemetry..."):
+            snap = get_live_telemetry_snapshot()
+            ctx = {
+                "city": "Coimbatore, Tamil Nadu",
+                "network_avg_speed": snap["avg_speed"],
+                "active_alerts": snap["active_alerts"],
+                "monitored_junctions": len(snap["nodes"]),
+                "step": snap["step_index"],
+                "timestamp": snap["timestamp_str"]
+            }
+            ans = query_gemini(active_prompt, context=ctx)
+            st.session_state.home_copilot_history.insert(0, {"question": active_prompt, "answer": ans})
+
+    elif submit_briefing:
         with st.spinner("Generating live situational briefing..."):
             snap = get_live_telemetry_snapshot()
             briefing = generate_traffic_situation_report(snap)
+            st.session_state.home_copilot_history.insert(0, {
+                "question": "Executive Traffic Situation Briefing (Live)",
+                "answer": briefing
+            })
+
+    # Display results
+    if st.session_state.home_copilot_history:
+        for i, item in enumerate(st.session_state.home_copilot_history[:3]):
             st.markdown(
                 f"""
-                <div style='background:#0B1E33; border:1px solid #00D4FF; border-radius:8px; padding:1.2rem; margin-top:0.5rem; line-height:1.7;'>
-                    {briefing}
+                <div style='background:#0B1E33; border:1px solid #1E3A5F; border-left:4px solid #00D4FF; border-radius:6px; padding:1rem; margin-top:0.6rem;'>
+                    <div style='font-size:0.85rem; font-weight:bold; color:#38BDF8; margin-bottom:0.4rem;'>👤 Question: {item['question']}</div>
+                    <div style='color:#E2E8F0; line-height:1.7; font-size:0.88rem;'>{item['answer']}</div>
                 </div>
                 """,
                 unsafe_allow_html=True
             )
+        if len(st.session_state.home_copilot_history) > 1:
+            if st.button("🗑️ Clear Responses", key="clear_home_history"):
+                st.session_state.home_copilot_history = []
+                st.rerun()
     else:
-        st.caption("💡 Powered by Google Gemini AI. Go to **Page 6: Gemini AI Traffic Copilot** for multi-turn chat, bilingual VMS dispatch generator, and detailed incident analytics.")
+        st.markdown(
+            "<div style='font-size:0.8rem; color:#64748B; padding:0.5rem 0;'>Type any traffic question above or click one of the quick scenario buttons to get an immediate answer.</div>",
+            unsafe_allow_html=True
+        )
 
 st.markdown(
     """

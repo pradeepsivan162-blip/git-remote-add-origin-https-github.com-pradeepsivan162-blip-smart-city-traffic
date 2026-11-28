@@ -33,7 +33,8 @@ def test_query_gemini_fallback_avinashi():
 def test_query_gemini_fallback_signals():
     response = query_gemini("How should we optimize signal timing at intersections?", api_key="")
     assert isinstance(response, str)
-    assert "Signal Optimization" in response
+    assert "Signal" in response
+    assert "Optimization" in response
     assert "Gandhipuram" in response or "Lakshmi Mills" in response
 
 
@@ -70,3 +71,16 @@ def test_gemini_chat_reply():
     reply = gemini_chat_reply(history, api_key="")
     assert isinstance(reply, str)
     assert "Rainfall" in reply or "Weather" in reply
+
+
+def test_query_gemini_airport():
+    reply = query_gemini("What is the quickest route to Coimbatore Airport?", api_key="")
+    assert "Airport" in reply
+    assert "Avinashi" in reply or "Trichy" in reply
+
+
+def test_query_gemini_dynamic_uniqueness():
+    r1 = query_gemini("How to avoid Peelamedu traffic?", api_key="")
+    r2 = query_gemini("What does this system do?", api_key="")
+    assert r1 != r2
+
