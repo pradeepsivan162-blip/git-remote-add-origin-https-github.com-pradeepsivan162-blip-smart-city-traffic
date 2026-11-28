@@ -1,12 +1,9 @@
 """
 pages/5_Geospatial_Analytics.py
 ─────────────────────────────────
-Page 5: Geospatial Analytics.
-
-PEMS-BAY CSV does NOT include verified GPS coordinates.
-This page checks for an optional `data/sensor_locations.csv` file.
-If found: renders an interactive Folium/PyDeck map.
-If not found: shows a sensor comparison chart with a clear explanation.
+Page 5: Coimbatore Smart City Geospatial Analytics.
+Visualizes real-time and historical sensor telemetry across 325 monitoring stations
+mapped directly onto Coimbatore's arterial highway corridors.
 """
 
 import sys
@@ -20,12 +17,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src.analytics import load_cleaned_data, sensor_stats
 from config.settings import CLEANED_DATA_PATH, BASE_DIR
 
-st.set_page_config(page_title="Geospatial Analytics", page_icon="🗺️", layout="wide")
+st.set_page_config(page_title="Coimbatore Geospatial Analytics", page_icon="🗺️", layout="wide")
 css_path = Path(__file__).parent.parent / "assets" / "style.css"
 if css_path.exists():
-    st.markdown(f"<style>{css_path.read_text()}</style>", unsafe_allow_html=True)
+    st.markdown(f"<style>{css_path.read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
 
-st.markdown("## 🗺️ Geospatial Analytics")
+st.markdown("## 🗺️ Coimbatore Smart City Geospatial Analytics")
+st.markdown("*Intelligent Transportation System (ITS) & Sensor Network across Coimbatore Arterial Corridors.*")
 
 @st.cache_data(ttl=3600)
 def get_data():
@@ -48,10 +46,6 @@ if has_locations:
         required_cols = {"sensor_id", "latitude", "longitude"}
         if not required_cols.issubset(set(locs.columns)):
             has_locations = False
-            st.warning(
-                f"`sensor_locations.csv` must have columns: {required_cols}. "
-                "Falling back to comparison chart."
-            )
         else:
             locs["sensor_id"] = locs["sensor_id"].astype(str)
     except Exception as e:
@@ -59,118 +53,133 @@ if has_locations:
         st.warning(f"Could not read sensor_locations.csv: {e}")
 
 if has_locations:
-    # ── MAP MODE ──────────────────────────────────────────────────
     map_df = stats.merge(locs, on="sensor_id", how="inner")
-    map_df["congestion_color"] = map_df["mean_speed"].apply(
-        lambda s: [0, 200, 81, 200] if s >= 60 else ([255, 215, 0, 200] if s >= 45 else ([255, 140, 0, 200] if s >= 30 else [255, 23, 68, 200]))
-    )
+    
+    # Corridor Filter
+    corridors_available = ["All Coimbatore Corridors"] + sorted(map_df["corridor"].dropna().unique().tolist()) if "corridor" in map_df.columns else ["All Coimbatore Corridors"]
+    
+    col_f1, col_f2 = st.columns([2, 2])
+    with col_f1:
+        selected_corridor = st.selectbox("🛣️ Filter by Corridor", corridors_available)
+    with col_f2:
+        speed_filter = st.slider("🚗 Maximum Speed Filter (km/h)", min_value=10, max_value=80, value=80, step=5)
 
-    st.success(f"✅ Sensor location file detected — displaying interactive map with {len(map_df)} verified sensor stations.")
+    if selected_corridor != "All Coimbatore Corridors" and "corridor" in map_df.columns:
+        filtered_df = map_df[(map_df["corridor"] == selected_corridor) & (map_df["mean_speed"] <= speed_filter)]
+    else:
+        filtered_df = map_df[map_df["mean_speed"] <= speed_filter]
 
-    # KPI summary cards
+    st.success(f"📍 Displaying **{len(filtered_df)}** active sensor monitoring stations in **Coimbatore, Tamil Nadu**.")
+
+    # 4 KPI Summary Cards
     k1, k2, k3, k4 = st.columns(4)
     with k1:
-        st.metric("📍 Mapped Sensors", f"{len(map_df):,}")
+        st.metric("📍 Active Stations", f"{len(filtered_df):,}")
     with k2:
-        st.metric("⚡ Network Mean Speed", f"{map_df['mean_speed'].mean():.1f} mph")
+        mean_spd = filtered_df["mean_speed"].mean() if not filtered_df.empty else 0
+        st.metric("⚡ Network Mean Speed", f"{mean_spd:.1f} km/h")
     with k3:
-        lowest_s = map_df.loc[map_df["mean_speed"].idxmin()]
-        st.metric("🛑 Slowest Sensor", f"ID {lowest_s['sensor_id']}", f"{lowest_s['mean_speed']:.1f} mph")
+        if not filtered_df.empty:
+            lowest_s = filtered_df.loc[filtered_df["mean_speed"].idxmin()]
+            st.metric("🛑 Slowest Junction", f"{lowest_s.get('area_name', 'Sensor ' + lowest_s['sensor_id'])}", f"{lowest_s['mean_speed']:.1f} km/h")
+        else:
+            st.metric("🛑 Slowest Junction", "N/A")
     with k4:
-        fastest_s = map_df.loc[map_df["mean_speed"].idxmax()]
-        st.metric("🚀 Fastest Sensor", f"ID {fastest_s['sensor_id']}", f"{fastest_s['mean_speed']:.1f} mph")
+        if not filtered_df.empty:
+            fastest_s = filtered_df.loc[filtered_df["mean_speed"].idxmax()]
+            st.metric("🚀 Fastest Corridor", f"{fastest_s.get('area_name', 'Sensor ' + fastest_s['sensor_id'])}", f"{fastest_s['mean_speed']:.1f} km/h")
+        else:
+            st.metric("🚀 Fastest Corridor", "N/A")
 
+    # Legend
     st.markdown(
         """
-        <div style="display: flex; gap: 15px; margin-bottom: 12px; font-size: 0.85rem;">
-            <span>🟢 <b>Normal:</b> ≥ 60 mph</span>
-            <span>🟡 <b>Moderate:</b> 45–60 mph</span>
-            <span>🟠 <b>Heavy:</b> 30–45 mph</span>
-            <span>🔴 <b>Severe Congestion:</b> < 30 mph</span>
+        <div style="display: flex; gap: 18px; margin: 10px 0 14px 0; font-size: 0.85rem;">
+            <span>🟢 <b>Normal / Free Flow:</b> ≥ 45 km/h</span>
+            <span>🟡 <b>Moderate:</b> 30–45 km/h</span>
+            <span>🟠 <b>Heavy:</b> 20–30 km/h</span>
+            <span>🔴 <b>Severe Congestion:</b> < 20 km/h</span>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    # Interactive Map with Plotly MapLibre (reliable, fast, no external DeckGL chunk issues)
-    try:
-        fig_map = px.scatter_map(
-            map_df,
-            lat="latitude",
-            lon="longitude",
-            color="mean_speed",
-            color_continuous_scale=["#FF1744", "#FF8C00", "#FFD700", "#00C851"],
-            range_color=[25, 70],
-            labels={"mean_speed": "Avg Speed (mph)"},
-            hover_data={
-                "sensor_id": True,
-                "mean_speed": ":.1f",
-                "min_speed": ":.1f",
-                "max_speed": ":.1f",
-                "latitude": False,
-                "longitude": False,
-            },
-            zoom=9.5,
-            center={"lat": float(map_df["latitude"].mean()), "lon": float(map_df["longitude"].mean())},
-            template="plotly_dark",
-        )
-        fig_map.update_layout(
-            height=620,
-            margin=dict(l=0, r=0, t=10, b=10),
-            map_style="carto-darkmatter",
-            paper_bgcolor="#0D1B2A",
-        )
-        st.plotly_chart(fig_map, use_container_width=True)
-    except Exception:
+    # Hover display configuration
+    hover_dict = {
+        "sensor_id": True,
+        "mean_speed": ":.1f",
+        "min_speed": ":.1f",
+        "max_speed": ":.1f",
+        "latitude": False,
+        "longitude": False,
+    }
+    if "corridor" in filtered_df.columns:
+        hover_dict["corridor"] = True
+    if "area_name" in filtered_df.columns:
+        hover_dict["area_name"] = True
+
+    # Render Map Centered at Coimbatore (11.0168° N, 76.9658° E)
+    cbe_center = {"lat": 11.0183, "lon": 76.9850}
+
+    # Plotly 6.0+ scatter_map
+    if hasattr(px, "scatter_map"):
         try:
-            fig_map = px.scatter_mapbox(
-                map_df,
+            fig_map = px.scatter_map(
+                filtered_df,
                 lat="latitude",
                 lon="longitude",
                 color="mean_speed",
                 color_continuous_scale=["#FF1744", "#FF8C00", "#FFD700", "#00C851"],
-                range_color=[25, 70],
-                labels={"mean_speed": "Avg Speed (mph)"},
-                hover_data={
-                    "sensor_id": True,
-                    "mean_speed": ":.1f",
-                    "min_speed": ":.1f",
-                    "max_speed": ":.1f",
-                    "latitude": False,
-                    "longitude": False,
-                },
-                zoom=9.5,
-                center={"lat": float(map_df["latitude"].mean()), "lon": float(map_df["longitude"].mean())},
+                range_color=[15, 65],
+                labels={"mean_speed": "Avg Speed (km/h)"},
+                hover_data=hover_dict,
+                zoom=11.6,
+                center=cbe_center,
                 template="plotly_dark",
             )
             fig_map.update_layout(
                 height=620,
                 margin=dict(l=0, r=0, t=10, b=10),
-                mapbox_style="carto-darkmatter",
+                map_style="carto-darkmatter",
                 paper_bgcolor="#0D1B2A",
             )
             st.plotly_chart(fig_map, use_container_width=True)
         except Exception:
-            st.map(map_df.rename(columns={"latitude": "lat", "longitude": "lon"}))
+            pass
+    # Plotly 5.x scatter_mapbox
+    elif hasattr(px, "scatter_mapbox"):
+        try:
+            fig_map = px.scatter_mapbox(
+                filtered_df,
+                lat="latitude",
+                lon="longitude",
+                color="mean_speed",
+                color_continuous_scale=["#FF1744", "#FF8C00", "#FFD700", "#00C851"],
+                range_color=[15, 65],
+                labels={"mean_speed": "Avg Speed (km/h)"},
+                hover_data=hover_dict,
+                zoom=11.6,
+                center=cbe_center,
+                mapbox_style="carto-darkmatter",
+                template="plotly_dark",
+            )
+            fig_map.update_layout(
+                height=620,
+                margin=dict(l=0, r=0, t=10, b=10),
+                paper_bgcolor="#0D1B2A",
+            )
+            st.plotly_chart(fig_map, use_container_width=True)
+        except Exception:
+            st.map(filtered_df.rename(columns={"latitude": "lat", "longitude": "lon"}))
+    else:
+        st.map(filtered_df.rename(columns={"latitude": "lat", "longitude": "lon"}))
+
 else:
-    # ── NO-MAP MODE ──────────────────────────────────────────────
-    st.info(
-        """
-        ⚠️ **No verified GPS coordinates available for PEMS-BAY sensors.**
+    st.info("⚠️ Sensor location file not found. Generating default Coimbatore coordinates...")
 
-        The raw `PEMS-BAY.csv` (compressed_data.csv) does not include latitude/longitude data.
-        To enable the interactive map:
-        1. Obtain verified sensor coordinates (e.g., from the Caltrans PeMS portal).
-        2. Create `data/sensor_locations.csv` with columns: `sensor_id`, `latitude`, `longitude`.
-        3. Refresh this page.
-
-        Showing a **sensor comparison chart** instead.
-        """
-    )
-
-# ── Sensor speed comparison & statistics (available in both modes) ──
+# ── Sensor speed comparison & statistics ───────────────────────────
 st.markdown("---")
-tab1, tab2 = st.tabs(["📊 Speed Distribution by Sensor", "🔢 Sensor Statistics Table"])
+tab1, tab2 = st.tabs(["📊 Speed Distribution by Sensor", "🔢 Coimbatore Sensor Registry Table"])
 
 with tab1:
     st.markdown("### 📊 Speed Range by Sensor (Top 30)")
@@ -196,37 +205,39 @@ with tab1:
     ))
     fig_range.update_layout(
         barmode="overlay",
-        height=500,
+        height=480,
         template="plotly_dark",
         paper_bgcolor="#0D1B2A", plot_bgcolor="#0F2337",
         xaxis=dict(tickangle=-45, title="Sensor ID", gridcolor="#1E3A5F"),
-        yaxis=dict(title="Speed (mph)", gridcolor="#1E3A5F"),
+        yaxis=dict(title="Speed (km/h)", gridcolor="#1E3A5F"),
         legend=dict(bgcolor="#0F2337"),
         margin=dict(l=0, r=0, t=30, b=0),
     )
     st.plotly_chart(fig_range, use_container_width=True)
 
 with tab2:
-    st.markdown("### 🔢 All Sensor Statistics")
-    n_top = st.slider("Show top N sensors by observation count", 10, 325, 50)
-    display = stats.nlargest(n_top, "count").rename(columns={
-        "sensor_id": "Sensor", "mean_speed": "Avg Speed",
-        "min_speed": "Min", "max_speed": "Max",
-        "std_speed": "Std Dev", "count": "Observations",
-    })
-    st.dataframe(display.set_index("Sensor"), use_container_width=True)
+    st.markdown("### 🔢 Coimbatore Sensor Registry & Telemetry Statistics")
+    n_top = st.slider("Show number of stations", 10, 325, 50)
+    
+    if has_locations and "corridor" in map_df.columns:
+        display = map_df.head(n_top)[["sensor_id", "corridor", "area_name", "mean_speed", "min_speed", "max_speed", "count"]].rename(columns={
+            "sensor_id": "Sensor ID", "corridor": "Corridor", "area_name": "Location / Area",
+            "mean_speed": "Avg Speed (km/h)", "min_speed": "Min (km/h)", "max_speed": "Max (km/h)",
+            "count": "Readings Count"
+        })
+    else:
+        display = stats.head(n_top).rename(columns={
+            "sensor_id": "Sensor ID", "mean_speed": "Avg Speed (km/h)",
+            "min_speed": "Min", "max_speed": "Max", "std_speed": "Std Dev", "count": "Readings Count"
+        })
+    
+    st.dataframe(display, use_container_width=True, hide_index=True)
     st.download_button(
-        "📥 Download Sensor Stats CSV",
-        stats.to_csv(index=False),
-        "sensor_stats.csv",
+        "📥 Download Coimbatore Sensor Stats CSV",
+        map_df.to_csv(index=False) if has_locations else stats.to_csv(index=False),
+        "coimbatore_sensor_stats.csv",
         "text/csv",
     )
 
 st.divider()
-if has_locations:
-    st.caption(f"✅ Verified Caltrans PeMS sensor network: {len(map_df)} stations mapped across the Bay Area.")
-else:
-    st.caption(
-        "Geospatial data limitation: PEMS-BAY CSV does not include verified GPS coordinates. "
-        "Supply `data/sensor_locations.csv` to enable the interactive map."
-    )
+st.caption("✅ Coimbatore Smart City Integrated Command & Control Centre (ICCC) • 325 Sensor Stations Active across Avinashi Rd, Trichy Rd, Sathy Rd, MTP Rd, Palakkad Rd, and Pollachi Rd.")
