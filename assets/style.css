@@ -113,7 +113,43 @@ hr {
     margin-top: 0.3rem;
 }
 
-/* ── Status badges ───────────────────────────────────────────────── */
+/* ── Live Streaming Control Bar & Pulse Indicators ─────────────────── */
+.live-stream-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: #08111D;
+    border: 1px solid #00D4FF44;
+    border-radius: 8px;
+    padding: 0.5rem 1rem;
+    margin-bottom: 0.75rem;
+    box-shadow: 0 0 15px rgba(0, 212, 255, 0.15);
+}
+.live-stream-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #EF444422;
+    border: 1px solid #EF4444;
+    color: #EF4444;
+    font-size: 0.75rem;
+    font-weight: 800;
+    padding: 0.2rem 0.6rem;
+    border-radius: 4px;
+    letter-spacing: 0.5px;
+}
+.live-timer-text {
+    font-size: 0.8rem;
+    color: #94A3B8;
+    font-family: monospace;
+}
+.live-prediction-pill {
+    background: #0A1626;
+    border: 1px solid #162E4A;
+    border-radius: 6px;
+    padding: 0.4rem 0.8rem;
+    text-align: center;
+}
 .badge-green  { color: #00C851; font-weight: bold; }
 .badge-yellow { color: #FFD700; font-weight: bold; }
 .badge-orange { color: #FF8C00; font-weight: bold; }
