@@ -19,6 +19,7 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config.settings import APP_TITLE
 from src.live_stream import get_live_telemetry_snapshot
+from src.emergency_priority import EMERGENCY_PRESETS, get_preset_mission
 from src.gemini_copilot import (
     get_gemini_api_key, is_gemini_available, query_gemini,
     generate_traffic_situation_report
@@ -44,9 +45,15 @@ if "sim_step" not in st.session_state:
     st.session_state.sim_step = 102  # Starts during morning peak window (08:30 AM)
 if "refresh_interval" not in st.session_state:
     st.session_state.refresh_interval = 5
+if "evp_active" not in st.session_state:
+    st.session_state.evp_active = True
+if "evp_preset" not in st.session_state:
+    st.session_state.evp_preset = "amb_ukkadam_kmch"
+if "evp_progress" not in st.session_state:
+    st.session_state.evp_progress = 0.25
 
 # ── Safe Map Renderer Helper (Supports Plotly 6+, Plotly 5 & Fallbacks) ──
-def render_traffic_map(map_df):
+def render_traffic_map(map_df, evp_mission=None):
     """Safely render interactive map across all Plotly / Streamlit versions."""
     map_colors = {
         "Free Flow": "#00C851",
@@ -76,6 +83,25 @@ def render_traffic_map(map_df):
                 zoom=11.3,
                 center={"lat": 11.0183, "lon": 76.9850},
             )
+            if evp_mission and hasattr(go, "Scattermap"):
+                r_nodes = evp_mission["route_nodes"]
+                fig.add_trace(go.Scattermap(
+                    lat=[n["lat"] for n in r_nodes],
+                    lon=[n["lon"] for n in r_nodes],
+                    mode="lines",
+                    line=dict(width=4, color="#00D4FF"),
+                    name="Green Corridor",
+                    hoverinfo="skip",
+                ))
+                fig.add_trace(go.Scattermap(
+                    lat=[evp_mission["vehicle_lat"]],
+                    lon=[evp_mission["vehicle_lon"]],
+                    mode="markers+text",
+                    marker=dict(size=18, color="#EF4444"),
+                    text=[f"{evp_mission['vehicle_meta']['icon']} {evp_mission['vehicle_id']}"],
+                    textposition="top right",
+                    name="Emergency Unit",
+                ))
             fig.update_layout(
                 height=320,
                 margin=dict(l=0, r=0, t=0, b=0),
@@ -117,6 +143,24 @@ def render_traffic_map(map_df):
                 center={"lat": 11.0183, "lon": 76.9850},
                 mapbox_style="carto-darkmatter",
             )
+            if evp_mission and hasattr(go, "Scattermapbox"):
+                r_nodes = evp_mission["route_nodes"]
+                fig.add_trace(go.Scattermapbox(
+                    lat=[n["lat"] for n in r_nodes],
+                    lon=[n["lon"] for n in r_nodes],
+                    mode="lines",
+                    line=dict(width=4, color="#00D4FF"),
+                    name="Green Corridor",
+                    hoverinfo="skip",
+                ))
+                fig.add_trace(go.Scattermapbox(
+                    lat=[evp_mission["vehicle_lat"]],
+                    lon=[evp_mission["vehicle_lon"]],
+                    mode="markers+text",
+                    marker=dict(size=18, color="#EF4444"),
+                    text=[f"{evp_mission['vehicle_meta']['icon']} {evp_mission['vehicle_id']}"],
+                    name="Emergency Unit",
+                ))
             fig.update_layout(
                 height=320,
                 margin=dict(l=0, r=0, t=0, b=0),
@@ -149,6 +193,23 @@ def render_traffic_map(map_df):
                 textposition="top center",
                 marker=dict(size=12, color=color),
             ))
+    if evp_mission:
+        r_nodes = evp_mission["route_nodes"]
+        fig.add_trace(go.Scatter(
+            x=[n["lon"] for n in r_nodes],
+            y=[n["lat"] for n in r_nodes],
+            mode="lines",
+            line=dict(width=3, color="#00D4FF"),
+            name="Green Corridor",
+        ))
+        fig.add_trace(go.Scatter(
+            x=[evp_mission["vehicle_lon"]],
+            y=[evp_mission["vehicle_lat"]],
+            mode="markers+text",
+            marker=dict(size=15, color="#EF4444"),
+            text=[f"{evp_mission['vehicle_meta']['icon']} {evp_mission['vehicle_id']}"],
+            name="Emergency Unit",
+        ))
     fig.update_layout(
         height=320,
         margin=dict(l=10, r=10, t=20, b=10),
@@ -229,6 +290,26 @@ with st.sidebar:
             st.caption("🟡 **Dynamic Copilot Engine Active**")
 
     st.divider()
+    with st.expander("🚨 Emergency Green Corridor (EVP)", expanded=True):
+        evp_toggle = st.toggle("🚑 Activate Priority Corridor", value=st.session_state.evp_active, key="home_evp_toggle")
+        if evp_toggle != st.session_state.evp_active:
+            st.session_state.evp_active = evp_toggle
+            st.rerun()
+
+        preset_keys = list(EMERGENCY_PRESETS.keys())
+        sel_preset = st.selectbox(
+            "Active Mission",
+            preset_keys,
+            index=preset_keys.index(st.session_state.evp_preset) if st.session_state.evp_preset in preset_keys else 0,
+            format_func=lambda k: EMERGENCY_PRESETS[k]["label"],
+            key="home_evp_preset_sel"
+        )
+        if sel_preset != st.session_state.evp_preset:
+            st.session_state.evp_preset = sel_preset
+            st.session_state.evp_progress = 0.15
+            st.rerun()
+
+    st.divider()
     st.markdown(
         """
         **Pages Navigation:**
@@ -240,6 +321,7 @@ with st.sidebar:
         - 🗺️ **Page 5:** Geospatial Analytics
         - 🤖 **Page 6:** Gemini AI Traffic Copilot
         - 📊 **Page 7:** Model Evaluation
+        - 🚑 **Page 8:** Emergency Prioritization
         """
     )
     st.caption("Coimbatore Traffic Police & Smart City Telemetry Network")
@@ -254,10 +336,22 @@ def live_command_center():
     # Advance step automatically on each 5-second tick when live mode is active
     if st.session_state.live_mode:
         st.session_state.sim_step += 1
+        if st.session_state.evp_active:
+            nxt_p = st.session_state.evp_progress + 0.08
+            st.session_state.evp_progress = 0.05 if nxt_p > 1.0 else round(nxt_p, 3)
 
     # Fetch instant snapshot with live ML predictions
     snap = get_live_telemetry_snapshot(st.session_state.sim_step)
     wall_clock = datetime.now().strftime("%H:%M:%S")
+    evp_mission = (
+        get_preset_mission(
+            st.session_state.evp_preset,
+            progress=st.session_state.evp_progress,
+            live_nodes=snap["nodes"],
+        )
+        if st.session_state.evp_active
+        else None
+    )
 
     # ── LIVE STREAM STATUS HEADER BAR ───────────────────────────────
     st.markdown(
@@ -343,6 +437,36 @@ def live_command_center():
         unsafe_allow_html=True,
     )
 
+    # ── ACTIVE EMERGENCY GREEN CORRIDOR PRIORITY STRIP ──────────────
+    if evp_mission:
+        vm = evp_mission["vehicle_meta"]
+        bclr = vm["badge_color"]
+        st.markdown(
+            f"""
+            <div style='background:linear-gradient(90deg, #1E0B14 0%, #0A1D32 60%, #05262B 100%);
+                        border:1px solid {bclr}; border-left:4px solid {bclr}; border-radius:8px;
+                        padding:0.55rem 1rem; margin:0.45rem 0 0.6rem; display:flex;
+                        justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;'>
+                <div style='display:flex; align-items:center; gap:0.65rem;'>
+                    <span style='font-size:1.25rem;'>{vm['icon']}</span>
+                    <span style='background:{bclr}33; color:{bclr}; border:1px solid {bclr};
+                                 border-radius:4px; padding:1px 6px; font-size:0.7rem; font-weight:800;'>
+                        PRIORITY GREEN CORRIDOR
+                    </span>
+                    <span style='color:#F8FAFC; font-size:0.84rem; font-weight:700;'>
+                        {evp_mission['vehicle_id']} &bull; {evp_mission['origin']['name']} &rarr; {evp_mission['destination']['name']}
+                    </span>
+                </div>
+                <div style='display:flex; align-items:center; gap:1rem; font-size:0.78rem;'>
+                    <span style='color:#00D4FF;'>Next GREEN_LOCKED: <b>{evp_mission['next_junction']}</b></span>
+                    <span style='color:#10B981; font-weight:700;'>ETA {evp_mission['remaining_eta_min']} min (-{evp_mission['time_saved_min']}m saved)</span>
+                    <span style='color:#CBD5E1;'>{evp_mission['progress_pct']}%</span>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
     # ── THREE-COLUMN MAIN GRID ──────────────────────────────────────
     col_left, col_mid, col_right = st.columns([4.4, 2.8, 2.8])
 
@@ -361,7 +485,7 @@ def live_command_center():
         )
 
         cbe_df = pd.DataFrame(snap["nodes"])
-        fig_map = render_traffic_map(cbe_df)
+        fig_map = render_traffic_map(cbe_df, evp_mission=evp_mission)
         st.plotly_chart(fig_map, use_container_width=True, config={"displayModeBar": False})
 
         # Average Speed by Corridor with Dynamic Fill
@@ -389,6 +513,11 @@ def live_command_center():
         )
 
         # Status Pill Row
+        evp_pill = (
+            f"<div class='status-pill' style='color:#00D4FF; border-color:#00D4FF;'><span>🚑</span> EVP Active ({evp_mission['signals_preempted_count']} Signals)</div>"
+            if evp_mission
+            else "<div class='status-pill' style='color:#10B981; border-color:#059669;'><span>🚆</span> Railway Feeds Normal</div>"
+        )
         st.markdown(
             f"""
             <div class='status-pill-row'>
@@ -398,9 +527,7 @@ def live_command_center():
                 <div class='status-pill' style='color:#EF4444; border-color:#DC2626;'>
                     <span>⚡</span> {snap['active_alerts']} Signal Alerts
                 </div>
-                <div class='status-pill' style='color:#10B981; border-color:#059669;'>
-                    <span>🚆</span> Railway Feeds Normal
-                </div>
+                {evp_pill}
             </div>
             """,
             unsafe_allow_html=True,

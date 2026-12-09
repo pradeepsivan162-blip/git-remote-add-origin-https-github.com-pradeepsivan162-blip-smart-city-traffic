@@ -178,6 +178,44 @@ def generate_dispatch_advisory(
     }
 
 
+def generate_emergency_corridor_directive(
+    mission_state: Dict[str, Any],
+    api_key: Optional[str] = None,
+) -> str:
+    """
+    Generate an ICCC Green Corridor dispatch directive, signal preemption checklist,
+    and bilingual (English & Tamil) public yield advisory for an active emergency mission.
+    """
+    v_label = mission_state.get("vehicle_meta", {}).get("label", "Emergency Vehicle")
+    v_id = mission_state.get("vehicle_id", "EVP-UNIT")
+    origin_name = mission_state.get("origin", {}).get("name", "Origin")
+    dest_name = mission_state.get("destination", {}).get("name", "Hospital")
+    route_names = [n["name"] for n in mission_state.get("route_nodes", [])]
+    time_saved = mission_state.get("time_saved_min", 0.0)
+    green_eta = mission_state.get("green_corridor_eta_min", 0.0)
+
+    context = {
+        "vehicle_type": v_label,
+        "vehicle_id": v_id,
+        "origin": origin_name,
+        "destination": dest_name,
+        "corridor_junctions": " -> ".join(route_names),
+        "green_corridor_eta_min": green_eta,
+        "time_saved_min": time_saved,
+        "next_preempted_signal": mission_state.get("next_junction", dest_name),
+        "city": "Coimbatore, Tamil Nadu",
+    }
+    prompt = (
+        f"Generate an urgent Emergency Vehicle Green Corridor Directive for {v_label} ({v_id}) "
+        f"en route from {origin_name} to {dest_name} (Green ETA: {green_eta} min, Time Saved: {time_saved} min).\n"
+        "Include:\n"
+        "1. ATCS Signal Preemption Order & Intersection Clearance Checklist\n"
+        "2. Traffic Police Escort & Cross-Street Hold Protocol\n"
+        "3. Bilingual Public Yield Advisory (English & Tamil) for Variable Message Signs (VMS)."
+    )
+    return query_gemini(prompt, context=context, api_key=api_key)
+
+
 def gemini_chat_reply(
     messages: List[Dict[str, str]],
     context: Optional[Dict[str, Any]] = None,
@@ -227,8 +265,47 @@ def _intelligent_rule_engine_response(prompt: str, context: Optional[Dict[str, A
     avg_spd = ctx.get("network_avg_speed", 53.4)
     active_incidents = ctx.get("active_alerts", 3)
 
-    # 1. Greetings & General Inquiries
-    if any(w in p_lower for w in ["hi", "hello", "hey", "vanakkam", "who are you", "what can you do", "help"]):
+    # 1. Emergency Vehicle Prioritization & Green Corridor Directives
+    if any(w in p_lower for w in ["emergency", "ambulance", "green corridor", "fire tender", "organ", "preempt", "priorit"]):
+        v_type = ctx.get("vehicle_type", "108 Critical Ambulance / Emergency Unit")
+        v_id = ctx.get("vehicle_id", "TN-38-G-1084")
+        route_str = ctx.get("corridor_junctions", "Ukkadam -> CMCH -> Lakshmi Mills -> PSG Hospitals -> KMCH Hospital")
+        green_eta = ctx.get("green_corridor_eta_min", 9.4)
+        saved_min = ctx.get("time_saved_min", 6.8)
+        next_sig = ctx.get("next_preempted_signal", "Avinashi Rd / Hope College")
+        return (
+            f"### 🚨 ICCC Emergency Vehicle Green Corridor Directive (`{v_id}`)\n\n"
+            f"- **Priority Unit:** {v_type}\n"
+            f"- **Locked Corridor Sequence:** {route_str}\n"
+            f"- **Preempted ETA:** **{green_eta} min** *(Saves ~{saved_min} min over baseline congestion)*\n\n"
+            "1. **ATCS Signal Preemption Order:**\n"
+            f"   - Immediately transition **{next_sig}** and downstream nodes to `GREEN_LOCKED` (45-60s arterial hold).\n"
+            "   - Trigger `PRE_FLUSH` on all side-street approaches 30 seconds prior to vehicle arrival to clear standing queues.\n"
+            "2. **Traffic Police Escort & Shoulder Clearance:**\n"
+            "   - Position motorcycle pilot units at flyover merge ramps to prevent lane encroachment.\n"
+            "3. **Bilingual VMS Public Yield Advisory:**\n"
+            "   - *English:* `EMERGENCY GREEN CORRIDOR ACTIVE — YIELD LEFT LANE IMMEDIATELY FOR 108 AMBULANCE.`\n"
+            "   - *தமிழ் (Tamil):* `அவசர ஆம்புலன்ஸ் பசுமை வழித்தடம் செயல்பாட்டில் உள்ளது — உடனடியாக இடதுபுறம் வழிவிடவும்.`"
+        )
+
+    # 1b. Executive Situation Assessment / Briefing
+    if "situation" in p_lower or "assessment" in p_lower or "briefing" in p_lower:
+        return (
+            f"### 🌐 Coimbatore Smart City ICCC Situation Report (Gemini Copilot)\n\n"
+            f"- **Network Operating Velocity:** Overall network running at **{avg_spd:.1f} km/h**.\n"
+            f"- **Active Incident Alerts:** **{active_incidents} active alerts** currently logged across 17 monitored junctions.\n"
+            "- **Primary Congestion Hotspots:**\n"
+            "  1. Avinashi Road (Peelamedu - CIT section: High volume, ~28 km/h)\n"
+            "  2. Sathy Road (Saravanampatti IT Corridor: Moderate evening queue)\n"
+            "  3. MTP Road (Saibaba Colony junction: Intermittent stoppage)\n"
+            "- **Actionable Strategy:**\n"
+            "  - Dynamic signal synchronization active on Avinashi Road green wave corridor.\n"
+            "  - Patrol interceptor positioned near Ramanathapuram for rapid incident clearance.\n"
+            "- **Predicted Clearance Timeline:** Congestion levels projected to normalize within 35 minutes."
+        )
+
+    # 1c. Greetings & General Inquiries (word-boundary safe so 'vehicle' doesn't match 'hi')
+    if re.search(r"\b(hi|hello|hey|vanakkam|who are you|what can you do|help)\b", p_lower):
         return (
             "### 🤖 Vanakkam! I am the Coimbatore Smart City Traffic AI Copilot\n\n"
             "I am integrated with the Coimbatore Integrated Command and Control Centre (ICCC), "
