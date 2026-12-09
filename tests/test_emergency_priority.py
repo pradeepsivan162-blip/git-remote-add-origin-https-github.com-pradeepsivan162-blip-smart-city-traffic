@@ -8,8 +8,10 @@ import pytest
 from src.emergency_priority import (
     EMERGENCY_PRESETS,
     EMERGENCY_VEHICLE_TYPES,
+    MEDICAL_AMBULANCE_FLEET,
     build_node_registry,
     compute_priority_route,
+    get_live_ambulance_fleet,
     simulate_emergency_step,
     get_preset_mission,
 )
@@ -86,3 +88,35 @@ def test_gemini_emergency_corridor_directive():
     assert isinstance(directive, str)
     assert "GREEN_LOCKED" in directive
     assert "தமிழ்" in directive or "Tamil" in directive
+
+
+def test_live_medical_ambulance_fleet_updates_across_steps():
+    f1 = get_live_ambulance_fleet(step_index=10, active_count=4)
+    f2 = get_live_ambulance_fleet(step_index=11, active_count=4)
+    assert f1["total_ambulances"] == 4
+    assert len(f1["ambulances"]) == 4
+    assert f1["total_signals_preempted"] >= 1
+    assert f1["avg_time_saved_min"] > 0.5
+    # Verify GPS position advances between consecutive 5-second steps
+    assert (f1["ambulances"][0]["vehicle_lat"], f1["ambulances"][0]["vehicle_lon"]) != (
+        f2["ambulances"][0]["vehicle_lat"], f2["ambulances"][0]["vehicle_lon"]
+    )
+
+
+def test_live_medical_fleet_with_extra_dispatch():
+    extra = [{
+        "unit_key": "extra_1",
+        "vehicle_id": "108-EX-01",
+        "case_type": "Trauma Support",
+        "patient_priority": "P0 - STAT",
+        "vehicle_type": "108_ambulance",
+        "origin_id": "cbe_04",
+        "destination_id": "hosp_royalcare",
+        "route_color": "#22D3EE",
+        "phase_offset": 0.1,
+        "step_rate": 0.08,
+    }]
+    fleet = get_live_ambulance_fleet(step_index=5, active_count=len(MEDICAL_AMBULANCE_FLEET), extra_dispatches=extra)
+    assert fleet["total_ambulances"] == len(MEDICAL_AMBULANCE_FLEET) + 1
+    assert fleet["ambulances"][-1]["vehicle_id"] == "108-EX-01"
+    assert fleet["ambulances"][-1]["destination"]["id"] == "hosp_royalcare"
