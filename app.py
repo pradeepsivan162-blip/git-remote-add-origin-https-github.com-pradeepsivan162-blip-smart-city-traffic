@@ -373,6 +373,7 @@ with st.sidebar:
         - 🤖 **Page 6:** Gemini AI Traffic Copilot
         - 📊 **Page 7:** Model Evaluation
         - 🚑 **Page 8:** Emergency Prioritization
+        - 📹 **Page 9:** Vehicle Detection (YOLO + OpenCV)
         """
     )
     st.caption("Coimbatore Traffic Police & Smart City Telemetry Network")
@@ -659,6 +660,35 @@ def live_command_center():
                     </div>
                     <div class='cctv-rec'><span class='live-pulse' style='background:#EF4444;'></span>REC</div>
                     <div class='cctv-overlay'><span>CAM-04</span><span>{n3_spd} KM/H</span></div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        # YOLO + OpenCV CCTV Detection Summary Strip
+        step_v = snap["step_index"]
+        rush_f = snap["rush_intensity"]
+        det_cars = int(14 + rush_f * 16 + (step_v % 5))
+        det_bikes = int(18 + rush_f * 22 + ((step_v * 2) % 7))
+        det_autos = int(7 + rush_f * 9 + (step_v % 4))
+        det_buses = int(2 + (step_v % 3))
+        det_trucks = int(1 + ((step_v + 1) % 3))
+        det_density = min(98, int(28 + rush_f * 52 + (step_v % 6)))
+        st.markdown(
+            f"""
+            <div style='background:#081628; border:1px solid #1E3A5F; border-radius:7px; padding:0.45rem 0.65rem; margin-top:0.45rem;'>
+                <div style='display:flex; justify-content:space-between; align-items:center; margin-bottom:0.25rem;'>
+                    <span style='font-size:0.72rem; font-weight:800; color:#00D4FF;'>🎯 YOLO + OpenCV CCTV Detection</span>
+                    <span style='font-size:0.68rem; color:#F59E0B; font-weight:700;'>Density: {det_density}%</span>
+                </div>
+                <div style='display:flex; justify-content:space-between; font-size:0.7rem; color:#CBD5E1; flex-wrap:wrap; gap:0.3rem;'>
+                    <span>🚗 {det_cars}</span>
+                    <span>🏍️ {det_bikes}</span>
+                    <span>🛺 {det_autos}</span>
+                    <span>🚌 {det_buses}</span>
+                    <span>🚚 {det_trucks}</span>
+                    <a href='/Vehicle_Detection_YOLO' target='_self' style='color:#38BDF8; text-decoration:none; font-weight:700;'>Open YOLO CV ➔</a>
                 </div>
             </div>
             """,
