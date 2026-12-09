@@ -16,7 +16,11 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Guard against OpenCV loader leaving `site-packages/cv2` in sys.path (which contains `cv2/config.py`)
+sys.path = [p for p in sys.path if not (p.endswith("/cv2") or p.endswith("\\cv2"))]
+_ROOT_DIR = str(Path(__file__).resolve().parent)
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
 from config.settings import APP_TITLE
 from src.live_stream import get_live_telemetry_snapshot
 from src.emergency_priority import (

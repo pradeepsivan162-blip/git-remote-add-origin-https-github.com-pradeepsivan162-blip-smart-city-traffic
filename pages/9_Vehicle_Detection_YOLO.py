@@ -13,7 +13,6 @@ Supports:
 import sys
 import tempfile
 from pathlib import Path
-import cv2
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -24,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src.vehicle_detection import (
     TARGET_CLASSES,
     YOLOVehicleAnalyzer,
+    cv2,
     generate_coimbatore_cctv_video,
 )
 

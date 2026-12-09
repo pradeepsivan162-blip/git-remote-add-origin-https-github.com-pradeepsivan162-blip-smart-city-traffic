@@ -14,14 +14,23 @@ Capabilities:
 
 import logging
 import math
+import sys
 from collections import deque
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import cv2
 import numpy as np
 import pandas as pd
+
+_saved_sys_path = list(sys.path)
+try:
+    import cv2
+finally:
+    # Ensure OpenCV bootstrap never leaves `site-packages/cv2` on sys.path (breaks `config.settings` imports)
+    sys.path = [p for p in sys.path if not (p.endswith("/cv2") or p.endswith("\\cv2"))]
+    if not sys.path:
+        sys.path = _saved_sys_path
 
 log = logging.getLogger(__name__)
 
