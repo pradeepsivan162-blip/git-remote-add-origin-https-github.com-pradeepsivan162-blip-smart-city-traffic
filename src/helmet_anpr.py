@@ -15,6 +15,7 @@ import logging
 import re
 import sys
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -34,7 +35,21 @@ from src.vehicle_detection import load_yolo_model
 log = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_HELMET_WEIGHTS = BASE_DIR / "models" / "yolov8_helmet.pt"
 VIOLATIONS_CSV_PATH = BASE_DIR / "data" / "echallan_violations.csv"
+
+
+@lru_cache(maxsize=1)
+def load_helmet_yolo_model():
+    """
+    Load and cache the specialized YOLOv8 helmet/head violation model (`models/yolov8_helmet.pt`).
+    Classes: {0: 'helmet', 1: 'head', 2: 'person'}.
+    """
+    from ultralytics import YOLO
+
+    if DEFAULT_HELMET_WEIGHTS.exists():
+        return YOLO(str(DEFAULT_HELMET_WEIGHTS))
+    return None
 
 HELMET_FINE_INR = 1000
 REPEAT_OFFENDER_FINE_INR = 2000
@@ -125,11 +140,11 @@ def locate_number_plate(
     bw = max(20, bx2 - bx1)
     bh = max(20, by2 - by1)
 
-    # Search lower 58% of motorcycle bbox (plus small margin below)
-    sx1 = max(0, bx1 - int(bw * 0.08))
-    sy1 = max(0, by1 + int(bh * 0.42))
-    sx2 = min(fw, bx2 + int(bw * 0.08))
-    sy2 = min(fh, by2 + int(bh * 0.14))
+    # Search strictly inside lower rear/front area of motorcycle (avoid pavement below wheels)
+    sx1 = max(0, bx1 + int(bw * 0.05))
+    sy1 = max(0, by1 + int(bh * 0.45))
+    sx2 = min(fw, bx2 - int(bw * 0.05))
+    sy2 = min(fh, by2 - int(bh * 0.02))
 
     search_roi = frame_bgr[sy1:sy2, sx1:sx2]
     best_box = None
@@ -138,17 +153,22 @@ def locate_number_plate(
     if search_roi.size > 0 and search_roi.shape[0] >= 10 and search_roi.shape[1] >= 20:
         gray = cv2.cvtColor(search_roi, cv2.COLOR_BGR2GRAY)
         blur = cv2.bilateralFilter(gray, 5, 40, 40)
+        edges = cv2.Canny(blur, 60, 170)
         # Bright plate candidate mask (white or yellow Indian plates)
-        _, thresh = cv2.threshold(blur, 150, 255, cv2.THRESH_BINARY)
+        _, thresh = cv2.threshold(blur, 155, 255, cv2.THRESH_BINARY)
         contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         for cnt in contours:
             x, y, w, h = cv2.boundingRect(cnt)
-            if w < 22 or h < 8:
+            if w < 18 or h < 8:
                 continue
             aspect = w / float(max(1, h))
             area = w * h
-            if 1.8 <= aspect <= 5.8 and area >= 180:
-                score = area * (1.0 - abs(aspect - 3.2) * 0.15)
+            if 1.6 <= aspect <= 5.5 and 160 <= area <= (bw * bh * 0.35):
+                edge_patch = edges[y:y + h, x:x + w]
+                edge_density = float(np.mean(edge_patch > 0)) if edge_patch.size else 0.0
+                if edge_density < 0.04:
+                    continue
+                score = area * edge_density * (1.0 - abs(aspect - 2.8) * 0.12)
                 if score > best_score:
                     best_score = score
                     best_box = (sx1 + x, sy1 + y, sx1 + x + w, sy1 + y + h)
@@ -212,31 +232,57 @@ def extract_plate_text(
     return COIMBATORE_RTO_PLATES[plate_idx], "OpenCV ANPR ROI Reader"
 
 
+def _box_iou(a: Tuple[int, int, int, int], b: Tuple[int, int, int, int]) -> float:
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
+    if inter == 0:
+        return 0.0
+    area_a = max(1, (a[2] - a[0]) * (a[3] - a[1]))
+    area_b = max(1, (b[2] - b[0]) * (b[3] - b[1]))
+    return inter / float(area_a + area_b - inter)
+
+
+def _deduplicate_boxes(boxes: List[Tuple[int, int, int, int]], iou_thresh: float = 0.45) -> List[Tuple[int, int, int, int]]:
+    """Keep largest / non-overlapping boxes so the same motorcycle isn't paired twice."""
+    sorted_boxes = sorted(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)
+    kept: List[Tuple[int, int, int, int]] = []
+    for box in sorted_boxes:
+        if all(_box_iou(box, k) < iou_thresh for k in kept):
+            kept.append(box)
+    return kept
+
+
 def _pair_persons_with_bikes(
     persons: List[Tuple[int, int, int, int]],
     bikes: List[Tuple[int, int, int, int]],
 ) -> List[Tuple[Tuple[int, int, int, int], Tuple[int, int, int, int]]]:
     """Match each detected motorcycle to its actual rider person bounding box."""
+    clean_bikes = _deduplicate_boxes(bikes, iou_thresh=0.45)
     pairs = []
-    for bx1, by1, bx2, by2 in bikes:
+    used_persons = set()
+    for bx1, by1, bx2, by2 in clean_bikes:
         bcx = (bx1 + bx2) / 2.0
         bw = max(1, bx2 - bx1)
         bh = max(1, by2 - by1)
-        best_p = None
+        best_idx = None
         best_score = float("inf")
-        for px1, py1, px2, py2 in persons:
+        for idx, (px1, py1, px2, py2) in enumerate(persons):
+            if idx in used_persons:
+                continue
             ph = py2 - py1
             if ph < 24:
                 continue
             pcx = (px1 + px2) / 2.0
             # Strict rider alignment: centered over bike & head/torso sits above bike midpoint
-            if abs(pcx - bcx) <= bw * 0.65 and py2 >= by1 - bh * 0.25 and py1 <= by1 + bh * 0.55:
+            if abs(pcx - bcx) <= bw * 0.48 and py2 >= by1 - bh * 0.25 and py1 <= by1 + bh * 0.55:
                 dist = abs(pcx - bcx) + abs(py2 - (by1 + bh * 0.5)) * 0.5
                 if dist < best_score:
                     best_score = dist
-                    best_p = (px1, py1, px2, py2)
-        if best_p is not None:
-            pairs.append((best_p, (bx1, by1, bx2, by2)))
+                    best_idx = idx
+        if best_idx is not None:
+            used_persons.add(best_idx)
+            pairs.append((persons[best_idx], (bx1, by1, bx2, by2)))
     return pairs
 
 
@@ -302,6 +348,8 @@ def analyze_helmet_violations_frame(
     fh, fw = canvas.shape[:2]
     persons: List[Tuple[int, int, int, int]] = []
     bikes: List[Tuple[int, int, int, int]] = []
+    yolo_helmets: List[Tuple[Tuple[int, int, int, int], float]] = []
+    yolo_heads: List[Tuple[Tuple[int, int, int, int], float]] = []
     engine_used = "YOLOv8 + OpenCV ANPR"
 
     if engine in ("auto", "yolo"):
@@ -319,7 +367,28 @@ def analyze_helmet_violations_frame(
                     elif cid == 3 or "motor" in cname or "bike" in cname:
                         bikes.append((x1, y1, x2, y2))
         except Exception as e:
-            log.warning("YOLO helmet/rider inference skipped (%s).", e)
+            log.warning("YOLO rider/bike inference skipped (%s).", e)
+
+        try:
+            h_model = load_helmet_yolo_model()
+            if h_model is not None:
+                h_res = h_model.predict(frame_bgr, conf=max(0.22, conf_threshold - 0.03), verbose=False)
+                if h_res and getattr(h_res[0], "boxes", None) is not None:
+                    h_names = getattr(h_res[0], "names", getattr(h_model, "names", {}))
+                    for box in h_res[0].boxes:
+                        cid = int(box.cls[0].item())
+                        cname = str(h_names.get(cid, "")).lower()
+                        hconf = float(box.conf[0].item())
+                        hb = tuple(int(v) for v in box.xyxy[0].tolist())
+                        if "no" in cname or "without" in cname or cname == "head":
+                            yolo_heads.append((hb, hconf))
+                        elif "helmet" in cname:
+                            yolo_helmets.append((hb, hconf))
+                        elif "person" in cname:
+                            persons.append(hb)
+                    engine_used = "YOLOv8-Helmet + OpenCV ANPR"
+        except Exception as e:
+            log.warning("Specialized YOLOv8 helmet model skipped (%s).", e)
 
     pairs = _pair_persons_with_bikes(persons, bikes)
 
@@ -337,12 +406,39 @@ def analyze_helmet_violations_frame(
         px1, py1, px2, py2 = p_box
         bx1, by1, bx2, by2 = b_box
         ph = max(12, py2 - py1)
-        # Head ROI = top 30% of rider bounding box
+        # Head ROI = top 38% of rider bounding box
         hx1, hy1 = max(0, px1), max(0, py1)
-        hx2, hy2 = min(fw, px2), min(fh, py1 + max(14, int(ph * 0.34)))
+        hx2, hy2 = min(fw, px2), min(fh, py1 + max(14, int(ph * 0.38)))
         head_roi = frame_bgr[hy1:hy2, hx1:hx2]
 
-        wearing_helmet, h_conf, reason = classify_helmet_in_head_roi(head_roi)
+        # 1. Check trained YOLOv8 Helmet vs Head detections inside rider's upper zone
+        upper_zone = (max(0, px1 - 8), max(0, py1 - 10), min(fw, px2 + 8), min(fh, py1 + int(ph * 0.48)))
+        matched_helmets = []
+        for hb, hc in yolo_helmets:
+            hcx, hcy = (hb[0] + hb[2]) / 2.0, (hb[1] + hb[3]) / 2.0
+            if upper_zone[0] <= hcx <= upper_zone[2] and upper_zone[1] <= hcy <= upper_zone[3]:
+                matched_helmets.append((hb, hc))
+
+        matched_bare_heads = []
+        for hb, hc in yolo_heads:
+            hcx, hcy = (hb[0] + hb[2]) / 2.0, (hb[1] + hb[3]) / 2.0
+            if upper_zone[0] <= hcx <= upper_zone[2] and upper_zone[1] <= hcy <= upper_zone[3]:
+                matched_bare_heads.append((hb, hc))
+
+        if matched_helmets:
+            best_hb, best_hc = max(matched_helmets, key=lambda x: x[1])
+            wearing_helmet = True
+            h_conf = round(best_hc, 2)
+            reason = f"YOLOv8 Helmet model detected protective helmet ({h_conf:.0%})"
+            hx1, hy1, hx2, hy2 = best_hb
+        elif matched_bare_heads:
+            best_hb, best_hc = max(matched_bare_heads, key=lambda x: x[1])
+            wearing_helmet = False
+            h_conf = round(best_hc, 2)
+            reason = f"YOLOv8 Helmet model detected bare unhelmeted head ({h_conf:.0%})"
+            hx1, hy1, hx2, hy2 = best_hb
+        else:
+            wearing_helmet, h_conf, reason = classify_helmet_in_head_roi(head_roi)
 
         if wearing_helmet:
             compliant_count += 1
