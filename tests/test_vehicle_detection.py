@@ -98,12 +98,14 @@ def test_yolov8_real_photo_detection():
 
 def test_cctv_video_counting_density_and_tracking(tmp_path):
     vid_path = tmp_path / "cbe_cctv_test.mp4"
-    generate_coimbatore_cctv_video(str(vid_path), num_frames=45)
+    generate_coimbatore_cctv_video(str(vid_path), num_frames=95)
 
     analyzer = YOLOVehicleAnalyzer(conf_threshold=0.25)
-    res = analyzer.analyze_video(str(vid_path), engine="auto", max_frames=45, frame_stride=1)
-    assert res["frames_processed"] == 45
-    assert res["unique_total_counted"] >= 2
+    res = analyzer.analyze_video(str(vid_path), engine="opencv_mog2", max_frames=95, frame_stride=1)
+    assert res["frames_processed"] == 95
+    assert res["unique_total_counted"] == 8
+    for cls in TARGET_CLASSES:
+        assert res["unique_counts_by_class"][cls] >= 1, f"Expected >=1 {cls}, got {res['unique_counts_by_class']}"
     assert res["avg_density_score"] > 0.0
     assert res["avg_speed_kmh"] > 0.0
     assert not res["timeline_df"].empty

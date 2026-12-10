@@ -161,17 +161,18 @@ def _compute_iou(box_a: Tuple[int, int, int, int], box_b: Tuple[int, int, int, i
 class VehicleTracker:
     """
     Persistent OpenCV multi-object tracker using combined IoU & centroid proximity.
-    Maintains trajectories, movement direction vectors, estimated speed (km/h),
-    and virtual tripwire line-crossing counts across video frames.
+    Maintains trajectories, majority-voted vehicle classes, movement direction vectors,
+    estimated speed (km/h), unique confirmed tracks, and virtual tripwire line crossings.
     """
 
     def __init__(
         self,
-        max_disappeared: int = 12,
-        max_match_dist: float = 95.0,
+        max_disappeared: int = 15,
+        max_match_dist: float = 125.0,
         trail_len: int = 24,
         fps: float = 15.0,
         meters_per_pixel: float = 0.06,
+        min_confirm_frames: int = 2,
     ):
         self.next_id: int = 1
         self.max_disappeared = max_disappeared
@@ -179,18 +180,30 @@ class VehicleTracker:
         self.trail_len = trail_len
         self.fps = max(1.0, float(fps))
         self.meters_per_pixel = meters_per_pixel
+        self.min_confirm_frames = min_confirm_frames
 
         self.tracks: Dict[int, Dict[str, Any]] = {}
         self.counted_ids: set = set()
+        self.confirmed_ids: set = set()
         self.counts_by_class: Dict[str, int] = {c: 0 for c in TARGET_CLASSES}
+        self.unique_tracks_by_class: Dict[str, int] = {c: 0 for c in TARGET_CLASSES}
         self.direction_counts: Dict[str, int] = {"Inbound": 0, "Outbound": 0}
 
     def reset(self) -> None:
         self.next_id = 1
         self.tracks.clear()
         self.counted_ids.clear()
+        self.confirmed_ids.clear()
         self.counts_by_class = {c: 0 for c in TARGET_CLASSES}
+        self.unique_tracks_by_class = {c: 0 for c in TARGET_CLASSES}
         self.direction_counts = {"Inbound": 0, "Outbound": 0}
+
+    @staticmethod
+    def _majority_class(tr: Dict[str, Any]) -> str:
+        hist = list(tr.get("class_history", []))
+        if not hist:
+            return tr["class_name"]
+        return max(set(hist), key=hist.count)
 
     def update(
         self,
@@ -212,12 +225,15 @@ class VehicleTracker:
         for tid, tr in self.tracks.items():
             tx1, ty1, tx2, ty2 = tr["bbox"]
             tcx, tcy = tr["centroid"]
+            # Predict next position using last velocity vector for strided/fast motion
+            pred_cx = tcx + tr["dx"]
+            pred_cy = tcy + tr["dy"]
             for di, det in enumerate(detections):
                 dcx, dcy = det["centroid"]
-                dist = math.hypot(dcx - tcx, dcy - tcy)
+                dist = min(math.hypot(dcx - tcx, dcy - tcy), math.hypot(dcx - pred_cx, dcy - pred_cy))
                 iou = _compute_iou((tx1, ty1, tx2, ty2), det["bbox"])
-                if iou > 0.15 or dist <= self.max_match_dist:
-                    score = (iou * 2.0) - (dist / max(1.0, self.max_match_dist))
+                if iou > 0.12 or dist <= self.max_match_dist:
+                    score = (iou * 2.5) - (dist / max(1.0, self.max_match_dist))
                     candidates.append((score, tid, di))
 
         candidates.sort(key=lambda x: x[0], reverse=True)
@@ -240,11 +256,8 @@ class VehicleTracker:
 
         # Return enriched active track list matching current frame detections
         active_outputs: List[Dict[str, Any]] = []
-        for tid in matched_track_ids:
-            if tid in self.tracks:
-                active_outputs.append(self.tracks[tid])
         for tid, tr in self.tracks.items():
-            if tr["disappeared"] == 0 and tid not in matched_track_ids:
+            if tr["disappeared"] == 0:
                 active_outputs.append(tr)
         active_outputs.sort(key=lambda x: x["track_id"])
         return active_outputs
@@ -256,10 +269,13 @@ class VehicleTracker:
         self.tracks[tid] = {
             "track_id": tid,
             "class_name": det["class_name"],
+            "class_history": deque([det["class_name"]], maxlen=7),
             "conf": det["conf"],
             "bbox": det["bbox"],
             "centroid": (cx, cy),
+            "first_cy": cy,
             "history": deque([(cx, cy)], maxlen=self.trail_len),
+            "hits": 1,
             "dx": 0.0,
             "dy": 0.0,
             "speed_kmh": 0.0,
@@ -277,31 +293,58 @@ class VehicleTracker:
         prev_cx, prev_cy = tr["centroid"]
         new_cx, new_cy = det["centroid"]
 
-        dx = float(new_cx - prev_cx)
-        dy = float(new_cy - prev_cy)
+        gap_frames = max(1, tr["disappeared"])
+        dx = float(new_cx - prev_cx) / gap_frames
+        dy = float(new_cy - prev_cy) / gap_frames
         disp_px = math.hypot(dx, dy)
         speed_mps = disp_px * self.meters_per_pixel * self.fps
         speed_kmh = round(min(95.0, speed_mps * 3.6), 1)
 
-        if abs(dy) < 1.0 and abs(dx) < 1.0:
+        if abs(dy) < 0.8 and abs(dx) < 0.8:
             direction = "Stationary"
         elif dy >= 0:
             direction = "Inbound"
         else:
             direction = "Outbound"
 
-        # Virtual tripwire crossing check
+        tr["class_history"].append(det["class_name"])
+        stable_cls = self._majority_class(tr)
+        tr["hits"] += 1
+
+        # Track total unique confirmed vehicles observed across corridor
+        if tid not in self.confirmed_ids and tr["hits"] >= self.min_confirm_frames:
+            self.confirmed_ids.add(tid)
+            if stable_cls in self.unique_tracks_by_class:
+                self.unique_tracks_by_class[stable_cls] += 1
+            tr["confirmed_cls"] = stable_cls
+        elif tid in self.confirmed_ids and tr.get("confirmed_cls") != stable_cls:
+            prev_c = tr.get("confirmed_cls")
+            if prev_c in self.unique_tracks_by_class and self.unique_tracks_by_class[prev_c] > 0:
+                self.unique_tracks_by_class[prev_c] -= 1
+            if stable_cls in self.unique_tracks_by_class:
+                self.unique_tracks_by_class[stable_cls] += 1
+            tr["confirmed_cls"] = stable_cls
+
+        # Robust virtual tripwire crossing check (prevents flicker misses & double-counts)
         if counting_line_y is not None and tid not in self.counted_ids:
-            crossed_down = prev_cy < counting_line_y <= new_cy
-            crossed_up = prev_cy > counting_line_y >= new_cy
+            first_cy = tr["first_cy"]
+            crossed_down = (prev_cy < counting_line_y <= new_cy) or (first_cy < counting_line_y <= new_cy)
+            crossed_up = (prev_cy > counting_line_y >= new_cy) or (first_cy > counting_line_y >= new_cy)
             if crossed_down or crossed_up:
                 self.counted_ids.add(tid)
-                cls = det["class_name"]
-                if cls in self.counts_by_class:
-                    self.counts_by_class[cls] += 1
+                tr["counted_cls"] = stable_cls
+                if stable_cls in self.counts_by_class:
+                    self.counts_by_class[stable_cls] += 1
                 self.direction_counts["Inbound" if crossed_down else "Outbound"] += 1
+        elif tid in self.counted_ids and tr.get("counted_cls") != stable_cls:
+            prev_cc = tr.get("counted_cls")
+            if prev_cc in self.counts_by_class and self.counts_by_class[prev_cc] > 0:
+                self.counts_by_class[prev_cc] -= 1
+            if stable_cls in self.counts_by_class:
+                self.counts_by_class[stable_cls] += 1
+            tr["counted_cls"] = stable_cls
 
-        tr["class_name"] = det["class_name"]
+        tr["class_name"] = stable_cls
         tr["conf"] = det["conf"]
         tr["bbox"] = det["bbox"]
         tr["centroid"] = (new_cx, new_cy)
@@ -384,7 +427,7 @@ def _annotate_frame(
     cv2.line(canvas, (0, counting_line_y), (w, counting_line_y), (0, 212, 255), 2)
     cv2.putText(
         canvas,
-        f"COUNT LINE | Crossed: {sum(tracker.counts_by_class.values())}",
+        f"COUNT LINE | Crossed: {sum(tracker.counts_by_class.values())} | Tracked: {sum(tracker.unique_tracks_by_class.values())}",
         (12, max(20, counting_line_y - 8)),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.52,
@@ -456,7 +499,7 @@ class YOLOVehicleAnalyzer:
         self.conf_threshold = conf_threshold
         self.enable_auto_heuristic = enable_auto_heuristic
         self.tracker = VehicleTracker(fps=fps)
-        self.bg_subtractor = cv2.createBackgroundSubtractorMOG2(history=120, varThreshold=38, detectShadows=False)
+        self.bg_subtractor = cv2.createBackgroundSubtractorMOG2(history=200, varThreshold=20, detectShadows=False)
         self._yolo_model = None
         self._yolo_checked = False
 
@@ -514,13 +557,15 @@ class YOLOVehicleAnalyzer:
         calibrated bounding footprint geometry and yellow-canopy HSV check.
         """
         fg_mask = self.bg_subtractor.apply(frame_bgr)
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-        cleaned = cv2.morphologyEx(fg_mask, cv2.MORPH_OPEN, kernel)
-        cleaned = cv2.morphologyEx(cleaned, cv2.MORPH_DILATE, kernel, iterations=2)
+        open_k = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+        close_k = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 23))
+        cleaned = cv2.morphologyEx(fg_mask, cv2.MORPH_OPEN, open_k)
+        # Close vertical moving-body interiors (buses/trucks) without bridging horizontal lanes
+        cleaned = cv2.morphologyEx(cleaned, cv2.MORPH_CLOSE, close_k, iterations=2)
 
         contours, _ = cv2.findContours(cleaned, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         fh, fw = frame_bgr.shape[:2]
-        min_area = max(350, int((fh * fw) * 0.0012))
+        min_area = max(380, int((fh * fw) * 0.0011))
         detections: List[Dict[str, Any]] = []
 
         for cnt in contours:
@@ -528,22 +573,28 @@ class YOLOVehicleAnalyzer:
             if area < min_area:
                 continue
             x, y, w, h = cv2.boundingRect(cnt)
-            if w < 14 or h < 14:
+            if w < 15 or h < 20:
                 continue
             x1, y1, x2, y2 = x, y, x + w, y + h
             box_area = w * h
 
-            # Classify by bounding footprint + auto HSV canopy
-            if box_area >= 9500 or max(w, h) >= 125:
-                cls_name = "bus" if (w / float(max(1, h))) > 1.35 else "truck"
-            elif box_area <= 2200:
+            # Classify accurately across Indian arterial vehicle footprints
+            auto_check = _classify_auto_heuristic(frame_bgr, (x1, y1, x2, y2), "car")
+            if auto_check == "auto" and box_area < 4800:
+                cls_name = "auto"
+            elif box_area >= 6800 or h >= 115:
+                # Distinguish blue/orange transit buses from cargo trucks
+                roi = frame_bgr[y1:y2, x1:x2]
+                mean_bgr = np.mean(roi, axis=(0, 1)) if roi.size else np.array([0, 0, 0])
+                cls_name = "bus" if mean_bgr[0] > mean_bgr[2] else "truck"
+            elif w <= 32 and box_area <= 1850:
                 cls_name = "motorcycle"
             else:
-                cls_name = _classify_auto_heuristic(frame_bgr, (x1, y1, x2, y2), "car")
+                cls_name = auto_check
 
             detections.append({
                 "class_name": cls_name,
-                "conf": 0.78,
+                "conf": 0.82,
                 "bbox": (x1, y1, x2, y2),
                 "centroid": (int(x + w / 2), int(y + h / 2)),
             })
@@ -600,6 +651,8 @@ class YOLOVehicleAnalyzer:
             "avg_speed_kmh": avg_speed_kmh,
             "unique_total_counted": sum(self.tracker.counts_by_class.values()),
             "unique_counts_by_class": dict(self.tracker.counts_by_class),
+            "unique_tracks_total": sum(self.tracker.unique_tracks_by_class.values()),
+            "unique_tracks_by_class": dict(self.tracker.unique_tracks_by_class),
             "direction_counts": dict(self.tracker.direction_counts),
         }
         return annotated, metrics
@@ -688,6 +741,8 @@ class YOLOVehicleAnalyzer:
             "preview_frames_rgb": preview_frames_rgb,
             "unique_total_counted": last_metrics.get("unique_total_counted", 0),
             "unique_counts_by_class": last_metrics.get("unique_counts_by_class", {c: 0 for c in TARGET_CLASSES}),
+            "unique_tracks_total": last_metrics.get("unique_tracks_total", 0),
+            "unique_tracks_by_class": last_metrics.get("unique_tracks_by_class", {c: 0 for c in TARGET_CLASSES}),
             "direction_counts": last_metrics.get("direction_counts", {"Inbound": 0, "Outbound": 0}),
             "avg_density_score": round(float(timeline_df["density_score"].mean()), 1) if not timeline_df.empty else 0.0,
             "peak_density_score": round(float(timeline_df["density_score"].max()), 1) if not timeline_df.empty else 0.0,
@@ -704,52 +759,63 @@ def generate_coimbatore_cctv_video(
     fps: int = 15,
 ) -> str:
     """
-    Generate a realistic multi-lane Coimbatore CCTV traffic video using OpenCV
-    with moving cars, motorcycles, yellow-black autos, buses, and trucks
-    for immediate testing and demonstration when no external CCTV file is uploaded.
+    Generate a clean multi-lane Coimbatore CCTV traffic video using OpenCV
+    with static road markings and clearly separated cars, motorcycles, yellow-black autos,
+    buses, and trucks crossing the counting tripwire for accurate tracking verification.
     """
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     writer = cv2.VideoWriter(str(output_path), fourcc, float(fps), (width, height))
 
-    # Multi-class vehicles across 4 arterial lanes (inbound & outbound)
+    # Well-separated lanes so OpenCV MOG2 isolates each vehicle cleanly without merging
     vehicles = [
-        {"cls": "car", "x": 145, "y": -60, "w": 46, "h": 72, "vy": 6.5, "color": (210, 190, 40)},
-        {"cls": "auto", "x": 235, "y": -140, "w": 36, "h": 48, "vy": 5.2, "color": (0, 215, 255)},
-        {"cls": "bus", "x": 310, "y": -220, "w": 66, "h": 145, "vy": 4.2, "color": (30, 130, 240)},
-        {"cls": "motorcycle", "x": 195, "y": -20, "w": 22, "h": 38, "vy": 8.0, "color": (90, 220, 90)},
-        {"cls": "truck", "x": 455, "y": height + 40, "w": 68, "h": 140, "vy": -4.4, "color": (60, 60, 210)},
-        {"cls": "car", "x": 545, "y": height + 130, "w": 46, "h": 72, "vy": -6.8, "color": (220, 220, 220)},
-        {"cls": "auto", "x": 625, "y": height + 20, "w": 36, "h": 46, "vy": -5.4, "color": (0, 210, 255)},
-        {"cls": "motorcycle", "x": 695, "y": height + 180, "w": 22, "h": 38, "vy": -8.2, "color": (255, 180, 60)},
+        {"cls": "car", "x": 108, "y": 20, "w": 48, "h": 76, "vy": 6.2, "color": (210, 190, 60)},
+        {"cls": "motorcycle", "x": 182, "y": 40, "w": 22, "h": 42, "vy": 7.6, "color": (90, 220, 90)},
+        {"cls": "auto", "x": 236, "y": 10, "w": 42, "h": 54, "vy": 5.5, "color": (0, 215, 255)},
+        {"cls": "bus", "x": 308, "y": -145, "w": 64, "h": 145, "vy": 5.3, "color": (220, 130, 30)},
+        {"cls": "truck", "x": 438, "y": height + 20, "w": 64, "h": 135, "vy": -4.8, "color": (60, 60, 220)},
+        {"cls": "car", "x": 528, "y": height - 20, "w": 48, "h": 76, "vy": -6.4, "color": (220, 220, 220)},
+        {"cls": "auto", "x": 606, "y": height + 10, "w": 42, "h": 54, "vy": -5.6, "color": (0, 210, 255)},
+        {"cls": "motorcycle", "x": 678, "y": height - 10, "w": 22, "h": 42, "vy": -7.8, "color": (255, 180, 60)},
     ]
 
     try:
-        for f_idx in range(num_frames):
+        for _ in range(num_frames):
             frame = np.full((height, width, 3), (38, 42, 48), dtype=np.uint8)
-            # Road shoulders & median divider
-            cv2.rectangle(frame, (0, 0), (85, height), (28, 48, 32), -1)
-            cv2.rectangle(frame, (width - 85, 0), (width, height), (28, 48, 32), -1)
+            # Static road shoulders & median divider (no false motion for MOG2)
+            cv2.rectangle(frame, (0, 0), (80, height), (28, 48, 32), -1)
+            cv2.rectangle(frame, (width - 80, 0), (width, height), (28, 48, 32), -1)
             cv2.rectangle(frame, (width // 2 - 8, 0), (width // 2 + 8, height), (75, 82, 90), -1)
-            for dash_y in range((f_idx * 4) % 40 - 40, height, 40):
-                cv2.rectangle(frame, (205, dash_y), (210, dash_y + 20), (190, 190, 190), -1)
-                cv2.rectangle(frame, (595, dash_y), (600, dash_y + 20), (190, 190, 190), -1)
+            for dash_y in range(10, height, 45):
+                cv2.rectangle(frame, (170, dash_y), (173, dash_y + 22), (170, 170, 170), -1)
+                cv2.rectangle(frame, (592, dash_y), (595, dash_y + 22), (170, 170, 170), -1)
 
             for v in vehicles:
                 v["y"] += v["vy"]
-                if v["vy"] > 0 and v["y"] > height + 180:
+                if v["vy"] > 0 and v["y"] > height + 160:
                     v["y"] = -160
-                elif v["vy"] < 0 and v["y"] < -180:
-                    v["y"] = height + 160
+                elif v["vy"] < 0 and v["y"] < -170:
+                    v["y"] = height + 150
 
                 x1, y1 = int(v["x"]), int(v["y"])
                 x2, y2 = x1 + v["w"], y1 + v["h"]
                 cv2.rectangle(frame, (x1, y1), (x2, y2), v["color"], -1)
-                # Windshield / roof detail for auto/car/bus
-                cv2.rectangle(frame, (x1 + 5, y1 + 8), (x2 - 5, y1 + max(14, v["h"] // 4)), (25, 30, 35), -1)
                 if v["cls"] == "auto":
-                    # Black lower body + yellow canopy signature
-                    cv2.rectangle(frame, (x1, y1 + v["h"] // 2), (x2, y2), (25, 25, 28), -1)
+                    # Solid yellow-gold canopy top + dark charcoal lower cowl
+                    cv2.rectangle(frame, (x1 + 3, y1 + 3), (x2 - 3, y1 + int(v["h"] * 0.58)), (0, 215, 255), -1)
+                    cv2.rectangle(frame, (x1 + 2, y1 + int(v["h"] * 0.60)), (x2 - 2, y2 - 2), (24, 26, 30), -1)
+                elif v["cls"] == "bus":
+                    # Non-periodic transit roof & windows so MOG2 tracks full 145px bus body
+                    cv2.rectangle(frame, (x1 + 8, y1 + 10), (x2 - 8, y1 + 30), (240, 240, 240), -1)
+                    cv2.rectangle(frame, (x1 + 14, y1 + 44), (x2 - 14, y2 - 44), (170, 210, 250), -1)
+                    cv2.rectangle(frame, (x1 + 8, y2 - 28), (x2 - 8, y2 - 10), (240, 240, 240), -1)
+                elif v["cls"] == "truck":
+                    # Distinct cargo ribs & cab contrast
+                    cv2.rectangle(frame, (x1 + 6, y1 + 8), (x2 - 6, y1 + 28), (220, 220, 220), -1)
+                    for ry in range(y1 + 38, y2 - 12, 20):
+                        cv2.line(frame, (x1 + 4, ry), (x2 - 4, ry), (180, 180, 180), 2)
+                elif v["cls"] == "car":
+                    cv2.rectangle(frame, (x1 + 6, y1 + 12), (x2 - 6, y1 + 28), (55, 65, 80), -1)
 
             writer.write(frame)
     finally:

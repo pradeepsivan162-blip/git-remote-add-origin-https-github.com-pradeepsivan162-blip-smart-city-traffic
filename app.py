@@ -377,7 +377,7 @@ with st.sidebar:
         - 🤖 **Page 6:** Gemini AI Traffic Copilot
         - 📊 **Page 7:** Model Evaluation
         - 🚑 **Page 8:** Emergency Prioritization
-        - 📹 **Page 9:** Vehicle Detection (YOLO + OpenCV)
+        - 📹 **Page 9:** Vehicle Count & Helmet ANPR
         """
     )
     st.caption("Coimbatore Traffic Police & Smart City Telemetry Network")
@@ -679,12 +679,14 @@ def live_command_center():
         det_buses = int(2 + (step_v % 3))
         det_trucks = int(1 + ((step_v + 1) % 3))
         det_density = min(98, int(28 + rush_f * 52 + (step_v % 6)))
+        det_no_helmet = int(1 + (step_v % 3))
+        det_fine_tot = det_no_helmet * 1000
         st.markdown(
             f"""
             <div style='background:#081628; border:1px solid #1E3A5F; border-radius:7px; padding:0.45rem 0.65rem; margin-top:0.45rem;'>
                 <div style='display:flex; justify-content:space-between; align-items:center; margin-bottom:0.25rem;'>
                     <span style='font-size:0.72rem; font-weight:800; color:#00D4FF;'>🎯 YOLO + OpenCV CCTV Detection</span>
-                    <span style='font-size:0.68rem; color:#F59E0B; font-weight:700;'>Density: {det_density}%</span>
+                    <span style='font-size:0.68rem; color:#F59E0B; font-weight:700;'>Density: {det_density}% &bull; 🪖 {det_no_helmet} No-Helmet (₹{det_fine_tot:,})</span>
                 </div>
                 <div style='display:flex; justify-content:space-between; font-size:0.7rem; color:#CBD5E1; flex-wrap:wrap; gap:0.3rem;'>
                     <span>🚗 {det_cars}</span>
@@ -692,7 +694,7 @@ def live_command_center():
                     <span>🛺 {det_autos}</span>
                     <span>🚌 {det_buses}</span>
                     <span>🚚 {det_trucks}</span>
-                    <a href='/Vehicle_Detection_YOLO' target='_self' style='color:#38BDF8; text-decoration:none; font-weight:700;'>Open YOLO CV ➔</a>
+                    <a href='/Vehicle_Detection_YOLO' target='_self' style='color:#38BDF8; text-decoration:none; font-weight:700;'>YOLO Count & ANPR ➔</a>
                 </div>
             </div>
             """,
