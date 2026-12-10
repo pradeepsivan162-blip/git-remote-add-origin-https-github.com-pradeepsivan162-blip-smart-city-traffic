@@ -12,6 +12,7 @@ import pandas as pd
 from src.helmet_anpr import (
     HELMET_FINE_INR,
     REPEAT_OFFENDER_FINE_INR,
+    _pair_persons_with_bikes,
     analyze_helmet_violations_frame,
     classify_helmet_in_head_roi,
     generate_helmet_violation_demo_frame,
@@ -32,6 +33,33 @@ def test_classify_helmet_vs_no_helmet():
     wearing2, conf2, _ = classify_helmet_in_head_roi(helmet_roi)
     assert wearing2 is True
     assert conf2 >= 0.70
+
+    # White helmet with peach/terracotta street wall edges -> wearing helmet
+    white_helmet = np.full((60, 60, 3), (120, 158, 212), dtype=np.uint8)
+    white_helmet[:, 10:50] = (235, 235, 235)
+    assert classify_helmet_in_head_roi(white_helmet)[0] is True
+
+    # Black full-face helmet with warm wall edges -> wearing helmet
+    black_helmet = np.full((60, 60, 3), (120, 158, 212), dtype=np.uint8)
+    black_helmet[:, 10:50] = (24, 24, 28)
+    assert classify_helmet_in_head_roi(black_helmet)[0] is True
+
+    # Open-face silver helmet (crown=silver, lower chin=skin) -> wearing helmet
+    open_face = np.full((60, 60, 3), (120, 158, 212), dtype=np.uint8)
+    open_face[:34, 10:50] = (210, 210, 210)
+    assert classify_helmet_in_head_roi(open_face)[0] is True
+
+    # Low-resolution distant head -> never falsely fined
+    tiny = np.full((12, 12, 3), (120, 158, 212), dtype=np.uint8)
+    assert classify_helmet_in_head_roi(tiny)[0] is True
+
+
+def test_pair_persons_with_bikes_ignores_side_pedestrians():
+    bikes = [(100, 150, 150, 230)]
+    persons = [(185, 130, 220, 225)]  # Sidewalk pedestrian beside parked bike
+    assert _pair_persons_with_bikes(persons, bikes) == []
+    rider = [(108, 105, 145, 210)]
+    assert len(_pair_persons_with_bikes(rider, bikes)) == 1
 
 
 def test_locate_number_plate_extracts_crop():

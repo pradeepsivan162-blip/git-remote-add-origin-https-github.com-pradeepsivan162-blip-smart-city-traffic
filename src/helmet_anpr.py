@@ -51,36 +51,64 @@ COIMBATORE_RTO_PLATES = [
 
 def classify_helmet_in_head_roi(head_bgr: np.ndarray) -> Tuple[bool, float, str]:
     """
-    Analyze the rider's head ROI to determine whether a helmet is worn.
+    Analyze the rider's central head ROI (split into Crown + Face zones) to classify
+    Protective Helmet (black, white, silver, colored, full-face, or open-face) vs. No Helmet.
     Returns (wearing_helmet, confidence, reason).
     """
-    if head_bgr is None or head_bgr.size == 0 or head_bgr.shape[0] < 8 or head_bgr.shape[1] < 8:
-        return True, 0.50, "ROI too small"
+    if head_bgr is None or head_bgr.size == 0:
+        return True, 0.50, "Empty ROI"
 
-    ycrcb = cv2.cvtColor(head_bgr, cv2.COLOR_BGR2YCrCb)
-    hsv = cv2.cvtColor(head_bgr, cv2.COLOR_BGR2HSV)
+    hh, hw = head_bgr.shape[:2]
+    # Distant blurry heads (< 16px) cannot reliably distinguish hair vs dark helmet; never false-fine
+    if hh < 16 or hw < 14:
+        return True, 0.55, "Low resolution distant rider (no false violation)"
 
-    # Skin-tone detection (YCrCb cluster) -> exposed face/forehead indicates no full-face helmet
-    skin_mask = (
-        (ycrcb[:, :, 1] >= 133)
-        & (ycrcb[:, :, 1] <= 178)
-        & (ycrcb[:, :, 2] >= 75)
-        & (ycrcb[:, :, 2] <= 130)
-    )
-    skin_ratio = float(np.mean(skin_mask))
+    # Focus on central 60% width to ignore peach/terracotta walls & street background on edges
+    x_start = max(0, int(hw * 0.20))
+    x_end = min(hw, int(hw * 0.80))
+    center = head_bgr[:, x_start:max(x_start + 4, x_end)]
 
-    # Non-skin bright saturated shell color (blue, green, cyan, yellow, red helmet domes)
-    helmet_shell_mask = (~skin_mask) & (hsv[:, :, 1] >= 95) & (hsv[:, :, 2] >= 95) & (
-        (hsv[:, :, 0] > 28) | (hsv[:, :, 0] < 4)
-    )
-    shell_ratio = float(np.mean(helmet_shell_mask))
+    ch = center.shape[0]
+    crown = center[:max(2, int(ch * 0.58)), :]
+    face = center[max(1, int(ch * 0.42)):max(2, int(ch * 0.92)), :]
 
-    if skin_ratio >= 0.12 and shell_ratio < 0.35:
-        conf = round(min(0.97, 0.72 + skin_ratio * 0.8), 2)
-        return False, conf, f"Exposed face/head detected (skin={skin_ratio:.0%})"
+    def _skin_mask(bgr_patch: np.ndarray) -> np.ndarray:
+        ycrcb = cv2.cvtColor(bgr_patch, cv2.COLOR_BGR2YCrCb)
+        return (
+            (ycrcb[:, :, 1] >= 134)
+            & (ycrcb[:, :, 1] <= 176)
+            & (ycrcb[:, :, 2] >= 77)
+            & (ycrcb[:, :, 2] <= 128)
+        )
 
-    conf = round(min(0.95, 0.70 + shell_ratio * 0.5), 2)
-    return True, conf, "Protective helmet dome detected"
+    crown_skin_mask = _skin_mask(crown)
+    crown_skin = float(np.mean(crown_skin_mask))
+    face_skin = float(np.mean(_skin_mask(face)))
+
+    # Check protective helmet dome indicators inside Crown Zone
+    crown_hsv = cv2.cvtColor(crown, cv2.COLOR_BGR2HSV)
+    bright_shell = float(np.mean(
+        (~crown_skin_mask) & (crown_hsv[:, :, 1] <= 75) & (crown_hsv[:, :, 2] >= 155)
+    ))
+    colored_shell = float(np.mean(
+        (~crown_skin_mask)
+        & (crown_hsv[:, :, 1] >= 85)
+        & (crown_hsv[:, :, 2] >= 60)
+        & ((crown_hsv[:, :, 0] > 26) | (crown_hsv[:, :, 0] < 4))
+    ))
+
+    # Open-face or full-face white/silver/colored helmet shell on crown
+    if (bright_shell >= 0.30 or colored_shell >= 0.26) and crown_skin < 0.14:
+        conf = round(min(0.96, 0.76 + max(bright_shell, colored_shell) * 0.25), 2)
+        return True, conf, "Protective helmet shell detected on crown"
+
+    # Exposed forehead/crown skin or clear exposed face skin without helmet dome -> NO HELMET
+    if crown_skin >= 0.16 or face_skin >= 0.24:
+        conf = round(min(0.97, 0.74 + max(crown_skin, face_skin) * 0.5), 2)
+        return False, conf, f"No helmet: exposed head/face detected (crown={crown_skin:.0%}, face={face_skin:.0%})"
+
+    # Dark full-face / matte helmet (low skin on both crown & visor/chin)
+    return True, 0.78, "Full-face / dark protective helmet detected"
 
 
 def locate_number_plate(
@@ -188,7 +216,7 @@ def _pair_persons_with_bikes(
     persons: List[Tuple[int, int, int, int]],
     bikes: List[Tuple[int, int, int, int]],
 ) -> List[Tuple[Tuple[int, int, int, int], Tuple[int, int, int, int]]]:
-    """Match each detected motorcycle to its rider person bounding box."""
+    """Match each detected motorcycle to its actual rider person bounding box."""
     pairs = []
     for bx1, by1, bx2, by2 in bikes:
         bcx = (bx1 + bx2) / 2.0
@@ -197,9 +225,12 @@ def _pair_persons_with_bikes(
         best_p = None
         best_score = float("inf")
         for px1, py1, px2, py2 in persons:
+            ph = py2 - py1
+            if ph < 24:
+                continue
             pcx = (px1 + px2) / 2.0
-            # Rider horizontally aligned with bike & vertically overlapping/above bike
-            if abs(pcx - bcx) <= bw * 0.95 and py2 >= by1 - bh * 0.35 and py1 <= by2:
+            # Strict rider alignment: centered over bike & head/torso sits above bike midpoint
+            if abs(pcx - bcx) <= bw * 0.65 and py2 >= by1 - bh * 0.25 and py1 <= by1 + bh * 0.55:
                 dist = abs(pcx - bcx) + abs(py2 - (by1 + bh * 0.5)) * 0.5
                 if dist < best_score:
                     best_score = dist
@@ -315,11 +346,16 @@ def analyze_helmet_violations_frame(
 
         if wearing_helmet:
             compliant_count += 1
-            cv2.rectangle(canvas, (bx1, by1), (bx2, by2), (81, 200, 0), 2)
+            ux1, uy1 = max(0, min(px1, bx1) - 4), max(0, py1 - 4)
+            ux2, uy2 = min(fw, max(px2, bx2) + 4), min(fh, max(py2, by2) + 4)
+            cv2.rectangle(canvas, (ux1, uy1), (ux2, uy2), (81, 200, 0), 2)
             cv2.rectangle(canvas, (hx1, hy1), (hx2, hy2), (81, 200, 0), 2)
+            ok_label = f"HELMET OK ({int(h_conf * 100)}%)"
+            (tw, th), _ = cv2.getTextSize(ok_label, cv2.FONT_HERSHEY_SIMPLEX, 0.44, 1)
+            cv2.rectangle(canvas, (ux1, max(0, uy1 - th - 8)), (ux1 + tw + 8, max(th + 8, uy1)), (30, 140, 40), -1)
             cv2.putText(
-                canvas, "HELMET OK", (hx1, max(16, hy1 - 6)),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.48, (81, 200, 0), 2, cv2.LINE_AA
+                canvas, ok_label, (ux1 + 4, max(th + 3, uy1 - 4)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.44, (255, 255, 255), 1, cv2.LINE_AA
             )
         else:
             # NO HELMET VIOLATION -> Capture Rider & Number Plate + Issue Fine!

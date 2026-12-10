@@ -390,15 +390,20 @@ with tab_helmet:
     existing_plates = [r["plate_number"] for r in st.session_state.echallan_ledger]
     target_h_bgr = None
     plate_hints = None
+    run_sig = None
 
     if helmet_img_upload is not None:
-        raw_bytes = np.asarray(bytearray(helmet_img_upload.read()), dtype=np.uint8)
-        target_h_bgr = cv2.imdecode(raw_bytes, cv2.IMREAD_COLOR)
+        up_sig = f"upload:{helmet_img_upload.name}:{helmet_img_upload.size}:{cam_loc}"
+        if st.session_state.get("last_helmet_run_sig") != up_sig:
+            raw_bytes = np.asarray(bytearray(helmet_img_upload.read()), dtype=np.uint8)
+            target_h_bgr = cv2.imdecode(raw_bytes, cv2.IMREAD_COLOR)
+            run_sig = up_sig
     elif run_helmet_demo or "last_helmet_result" not in st.session_state:
         st.session_state.helmet_demo_tick += 1
         target_h_bgr, plate_hints = generate_helmet_violation_demo_frame(
             variant=st.session_state.helmet_demo_tick
         )
+        run_sig = f"demo:{st.session_state.helmet_demo_tick}"
 
     if target_h_bgr is not None:
         with st.spinner("Running YOLOv8 + OpenCV Head-ROI Helmet & ANPR Plate Capture..."):
@@ -410,12 +415,12 @@ with tab_helmet:
                 existing_plates=existing_plates,
                 plate_hints=plate_hints,
             )
+            st.session_state.last_helmet_run_sig = run_sig
             st.session_state.last_helmet_result = {
                 "ann_rgb": cv2.cvtColor(ann_bgr, cv2.COLOR_BGR2RGB),
                 "metrics": h_res,
             }
             if h_res["violations"]:
-                # Log new challans cleanly (avoid duplicate push on mere tab switch)
                 save_challans_to_ledger(h_res["violations"])
                 for v in h_res["violations"]:
                     st.session_state.echallan_ledger.insert(0, {
@@ -438,6 +443,14 @@ with tab_helmet:
         hk2.metric("✅ Helmet Worn", hm["helmet_compliant"])
         hk3.metric("🚨 No-Helmet Violations", hm["violations_count"])
         hk4.metric("💸 Fines Issued Now", f"₹{hm['total_fines_inr']:,}")
+
+        if hm["riders_detected"] > 0 and hm["violations_count"] == 0:
+            st.success(
+                f"✅ All **{hm['helmet_compliant']}** detected rider(s) are wearing protective helmets. "
+                "No helmet violations or E-Challan fines issued."
+            )
+        elif hm["riders_detected"] == 0:
+            st.warning("ℹ️ No motorcycle + rider pairs detected in this frame. Try a clearer two-wheeler CCTV image or lower the YOLO confidence slider.")
 
         st.image(
             last_hr["ann_rgb"],
